@@ -721,3 +721,70 @@ the 68 vitest cases (which all stub `fetch`) could have caught this.
   connector never needs GET before treating this as settled?
 
 **Suggested commit:** `feat: MCP server (Streamable HTTP), three tools wired end to end`
+
+---
+
+## [2026-08-19] Step 10 — House style Skill
+
+**Built:** `skill/kindle-digest/SKILL.md`, a portable Claude Skill covering
+the editorial rules DESIGN.md §12 deliberately keeps out of the Worker: the
+single pre-build confirmation (title/angle/scope/length, then no further
+questions), drafting the whole essay before any tool call, section sizing
+against the 230 wpm / target-minutes math, when an interjection is
+warranted and how it's voiced, citation discipline (sources fetched live in
+the conversation, `supports` original prose not quotation, no citing from
+training memory), the photographs-only figure rule, and a short "Tool
+mechanics" section translating DESIGN.md §3/§7's schemas and retry
+semantics into plain instructions. Discussed the target surface with Rareș
+first rather than assuming.
+
+**Files:**
+- `skill/kindle-digest/SKILL.md` — the whole skill, single file (no
+  reference docs split out; the editorial rules aren't long enough to
+  warrant it).
+
+**Decisions:**
+- **Written as a portable, single-file Skill meant to be uploaded/attached
+  at the Claude account level**, not a `.claude/skills/` entry in this repo.
+  Confirmed with Rareș: he wants it usable from desktop, web, and mobile,
+  and the MCP connector itself is added in Claude's app settings (Step 9),
+  not inside this repo — so the skill needs to live wherever the connector
+  is used, not wherever the connector's server code happens to be checked
+  in. A repo-local Claude Code skill would only fire in Claude Code
+  sessions against this repo, which is never where a digest is actually
+  authored.
+- **Length is advisory, not enforced by the skill.** Confirmed with Rareș:
+  the skill flags extreme requests (under 5 / over 45 minutes) once during
+  the confirmation exchange but builds whatever the user confirms.
+  `begin_document`'s JSON schema already hard-clamps 3–60 minutes
+  server-side (DESIGN.md §3.1), so the skill doesn't need to duplicate that
+  enforcement — it only needed to decide its own conversational behavior
+  within that range.
+- **Interjection cap stated as "one or two at most, zero is fine"** — not
+  in DESIGN.md, which only says how interjections render, not how often
+  they should appear. Left unenforced by the Worker (and unenforceable by
+  it, short of counting `interjection` blocks), so it has to live here or
+  nowhere.
+- Repeats a few DESIGN.md facts verbatim in places (230 wpm, the 12-figure
+  cap, `retrieved_at`/`supports` semantics) rather than only pointing at
+  the contract. The skill has to be self-contained for whoever's authoring
+  a digest in a plain chat with no access to this repo — pointing at
+  DESIGN.md would be a dead reference outside this checkout.
+
+**Deviations:** None from DESIGN.md. This step's own instructions ("a Skill
+*or* project instructions") left the format choice open; went with a
+portable Skill per the conversation above rather than assuming.
+
+**Next step needs to know:**
+- Nothing downstream depends on this file structurally — it's not imported
+  by any code path. Uploading `skill/kindle-digest/SKILL.md` to the Claude
+  account (or re-uploading after an edit) is a manual step for Rareș, not
+  something a future implementation step needs to wire up.
+- If the editorial rules change later, only this file needs editing and
+  re-uploading — no redeploy, per the whole point of DESIGN.md §12.
+
+**Open questions:** None — the two open format questions (surface, length
+enforcement) were resolved in conversation before writing the file, not
+left as flagged assumptions.
+
+**Suggested commit:** `docs: add kindle-digest house style Skill`
