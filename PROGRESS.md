@@ -464,3 +464,115 @@ successful result.
 **Open questions:** None.
 
 **Suggested commit:** `feat: structural validation for finalize`
+
+---
+
+## [2026-08-19] Step 7 — OPDS catalog generation
+
+**Built:** `publishDocument(env, doc)` appends one document to the
+permanent `index/documents.json` and regenerates every catalog object in
+R2 from the full index — root nav feed, the `all`/`recent` acquisition
+feeds, and one acquisition feed per topic tag. `serveOpds(subpath, env)`
+replaces the Step 2 stub in `src/index.ts`'s `/opds/<secret>/*` handler: it
+only ever streams a stored R2 object by key, never lists the bucket, per
+DESIGN.md §10.
+
+**Files:**
+- `src/opds/types.ts` — `PublishedDocument`, the `index/documents.json`
+  entry shape (DESIGN.md didn't define one explicitly; see Decisions).
+- `src/opds/feed.ts` — low-level Atom/OPDS XML builders: `renderFeed`,
+  `renderNavigationEntry` (a link to another feed), `renderAcquisitionEntry`
+  (one downloadable digest).
+- `src/opds/catalog.ts` — `generateCatalogs(documents, generatedAt)`,
+  producing `root`/`all`/`recent` strings plus a `topics` map keyed by
+  URI-encoded tag.
+- `src/opds/publish.ts` — `publishDocument`, the only thing that touches
+  R2 in this module: read index, append, write index + every catalog
+  object.
+- `src/opds/serve.ts` — `serveOpds`, routing `/opds/<secret>/*` subpaths to
+  the matching stored object (`catalog/root.xml`, `catalog/all.xml`,
+  `catalog/recent.xml`, `catalog/topic/<tag>.xml`, `books/<slug>.epub`),
+  404 on anything else.
+- `src/opds/index.ts` — barrel export.
+- `src/index.ts` — `handleOpds` now calls `serveOpds` instead of returning
+  the Step 2 stub.
+- `src/store/testR2.ts` — **rewritten** to store bytes (`Uint8Array`)
+  instead of strings, and to return a real `.body` `ReadableStream` from
+  `get()`, not just `.json()`/`.text()`. Step 3's mock only ever needed to
+  round-trip JSON drafts as strings; serving a binary EPUB back out
+  through `serveOpds` needed the same mock to hold and stream bytes. Step
+  3's own tests (`src/store/drafts.test.ts`) still pass unchanged against
+  the new implementation.
+- `src/opds/catalog.test.ts` — 8 cases: root's nav entries, `all.xml`
+  newest-first with no cap, `recent.xml`'s 20-item cap, per-topic
+  filtering, the directory-depth-correct relative `books/` href
+  (`topic/<tag>.xml` is one level deeper than `catalog.xml`, so its
+  acquisition links climb back out with `../books/`), tag URI-encoding,
+  empty-index feeds, and XML escaping.
+- `src/opds/publish.test.ts` — 5 cases: index accumulates across calls
+  (never replaced), every catalog object exists after a publish, a second
+  publish's `all.xml` reflects both documents, `serveOpds` serves every
+  route type end to end, and 404s for an unpublished slug/unknown
+  topic/unrecognised path.
+
+**Decisions:**
+- **Root nav is flat, not two-level.** DESIGN.md §10 says root offers
+  "three sub-catalogs: All, Recent, and By topic (which itself lists one
+  entry per tag)" — read in isolation this could mean a separate
+  intermediate "by topic" navigation feed. But neither the R2 key table
+  (§5) nor the route table (§6) has a slot for that intermediate resource
+  — only `catalog/root.xml`/`all.xml`/`recent.xml`/`topic/<tag>.xml` exist
+  anywhere in the contract. So `catalog/root.xml` itself carries the "one
+  entry per tag" directly, alongside All and Recent, with no extra R2 key
+  or route needed. If a genuine two-level nav was intended, that's a real
+  gap in §5/§6, not something this step should invent a new key for
+  unilaterally — flagged below.
+- **`PublishedDocument` shape is new** — DESIGN.md §5 names
+  `index/documents.json` but never defines its schema. Built it from what
+  the catalog actually needs to render: `slug`, `title`, `subtitle?`,
+  `summary`, `topic_tags`, `published_at`, `words`, `est_minutes`. The
+  last two aren't used in the rendered feeds today but are cheap to keep
+  now rather than re-deriving from the EPUB later if a future step wants
+  them (e.g. showing read time in the catalog).
+- **Topic tags are URI-encoded** for both the R2 storage key
+  (`catalog/topic/<encoded>.xml`) and the href, and the two are always
+  derived from the same `encodeURIComponent(tag)` call so they can never
+  drift apart. DESIGN.md says tags are lowercase but doesn't constrain
+  their character set further; this is a defensive measure, not a
+  deviation.
+- **Regeneration always rebuilds every catalog object from the full
+  index**, not just the newly-published document's own tags. Simpler than
+  tracking which objects are stale, and DESIGN.md's "regenerated on every
+  successful finalize" already implies a full rebuild rather than an
+  incremental patch.
+- Entry `id`s use a stable `urn:digest:<slug>` scheme (documents) /
+  `urn:digest:catalog:...` (feeds themselves) rather than random UUIDs —
+  regenerating a catalog shouldn't change a document's identity from an
+  OPDS client's point of view.
+
+**Deviations:** None from DESIGN.md's explicit route/key tables. The
+flat-root reading above is the one place §10's prose and §5/§6's tables
+could be read two ways; went with what the tables actually support.
+
+**Next step needs to know:**
+- `finalize` (Step 8) is expected to: write the EPUB to
+  `books/<slug>.epub` first, *then* call `publishDocument(env, doc)` —
+  `publishDocument` doesn't write the EPUB itself, only the index and
+  catalog objects, and assumes the book it's cataloguing already exists.
+- `doc.slug` must match the slug the EPUB was actually stored under
+  (DESIGN.md §5's slug derivation: lowercased title, non-alphanumerics to
+  hyphens, `-YYYYMMDD` suffix, `-2`/`-3` on collision) — `publishDocument`
+  does not compute or validate the slug itself, it just trusts what it's
+  given.
+- `src/store/testR2.ts` changed shape (now byte-based) — any new test
+  written against it should still work unchanged via `.json()`/`.text()`,
+  but a test wanting the actual stored bytes back can now also read
+  `.arrayBuffer()` or `.body`.
+
+**Open questions:**
+- Is the flat single-level root nav (All / Recent / one entry per tag, all
+  in `catalog/root.xml`) what you intended, or did you picture root
+  linking to a separate "By topic" page that itself lists the tags? The
+  current R2 key table has no room for that second page as written.
+
+**Suggested commit:** `feat: OPDS catalog generation and serving`

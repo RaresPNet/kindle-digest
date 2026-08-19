@@ -1,5 +1,6 @@
 import type { Env } from "./types";
 import { constantTimeEqual } from "./auth";
+import { serveOpds } from "./opds";
 
 /**
  * A wrong path secret must be indistinguishable from a nonexistent path —
@@ -28,10 +29,8 @@ async function handleMcp(_request: Request, _env: Env): Promise<Response> {
   return Response.json({ ok: true, stub: "mcp" });
 }
 
-async function handleOpds(_subpath: string, _env: Env): Promise<Response> {
-  // Catalog generation lands in Step 7. This step only proves that auth
-  // and dispatch reach here.
-  return Response.json({ ok: true, stub: "opds" });
+async function handleOpds(subpath: string, env: Env): Promise<Response> {
+  return serveOpds(subpath, env);
 }
 
 export default {
