@@ -1,5 +1,6 @@
 import type { Evidence } from "../store/schema";
 import type { Issue } from "./types";
+import { OUTBOUND_USER_AGENT } from "../userAgent";
 
 /**
  * HEAD-checks every evidence URL. DESIGN.md §9: this is the check that
@@ -17,7 +18,10 @@ export async function checkSourcesAlive(evidenceIterable: Iterable<Evidence>): P
     evidence.map(async (e) => {
       let response: Response;
       try {
-        response = await fetch(e.url, { method: "HEAD" });
+        response = await fetch(e.url, {
+          method: "HEAD",
+          headers: { "user-agent": OUTBOUND_USER_AGENT },
+        });
       } catch (err) {
         throw new Error(`network error (${(err as Error).message})`);
       }

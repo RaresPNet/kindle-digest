@@ -2,6 +2,7 @@ import type { Section } from "../store/schema";
 import { indexFigures } from "../epub/figures";
 import type { FetchedImage } from "../epub/render";
 import { FigureFetchError, TooManyFiguresError } from "./errors";
+import { OUTBOUND_USER_AGENT } from "../userAgent";
 
 // DESIGN.md §11: 12 figures + 30 HEAD checks (Step 6) = 42 subrequests,
 // deliberately under the free plan's 50-per-request limit.
@@ -52,7 +53,7 @@ async function readCapped(body: ReadableStream<Uint8Array>, maxBytes: number): P
 async function fetchOneImage(url: string): Promise<FetchedImage> {
   let response: Response;
   try {
-    response = await fetch(url);
+    response = await fetch(url, { headers: { "user-agent": OUTBOUND_USER_AGENT } });
   } catch (err) {
     throw new Error(`network error (${(err as Error).message})`);
   }

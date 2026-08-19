@@ -1,22 +1,12 @@
-import type { Section } from "../store/schema";
+import type { Section, DocumentMetadata } from "../store/schema";
 import { assignCitationNumbers, collectEvidence, NOTEREF_RE } from "../epub/citations";
 import { indexFigures } from "../epub/figures";
 import { countWords } from "../epub/wordcount";
-import { WORDS_PER_MINUTE, WORDS_PER_PAGE, DEFAULT_TARGET_MINUTES } from "../epub/length";
-import type { DocumentMetadata } from "../store/schema";
+import { WORDS_PER_MINUTE, targetMinutesOf } from "../epub/length";
 import type { Issue } from "./types";
 
 const MAX_SOURCES = 30;
 const LENGTH_DEVIATION_THRESHOLD = 0.25;
-
-function targetMinutesOf(metadata: DocumentMetadata): number {
-  return (
-    metadata.target_minutes ??
-    (metadata.target_pages !== undefined
-      ? Math.round((metadata.target_pages * WORDS_PER_PAGE) / WORDS_PER_MINUTE)
-      : DEFAULT_TARGET_MINUTES)
-  );
-}
 
 /**
  * Every check here is pure and synchronous — no network. `E_FIGURE_FETCH`

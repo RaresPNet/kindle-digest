@@ -576,3 +576,148 @@ could be read two ways; went with what the tables actually support.
   current R2 key table has no room for that second page as written.
 
 **Suggested commit:** `feat: OPDS catalog generation and serving`
+
+---
+
+## [2026-08-19] Step 8 — MCP server layer
+
+**Built:** A Streamable HTTP MCP transport on `/mcp/<secret>`, replacing
+the Step 2 stub, exposing exactly `begin_document`, `add_section`, and
+`finalize` and wiring each straight into the modules Steps 3–7 already
+built. Verified against the current spec (fetched
+modelcontextprotocol.io/specification/2025-06-18 live rather than working
+from memory, per this step's own instruction) and against a real running
+Worker via `wrangler dev` — not just vitest mocks.
+
+**Files:**
+- `src/mcp/protocol.ts` — minimal JSON-RPC 2.0 types for the subset this
+  Worker implements: `RpcError`, `JsonRpcErrorCode`, `isNotification`.
+- `src/mcp/tools.ts` — the three tools' JSON Schemas, mirroring DESIGN.md
+  §3/§7 field-for-field (`begin_document`'s `summary` included, per the
+  amendment above).
+- `src/mcp/result.ts` — `CallToolResult` shape, `okResult`/`errorResult`
+  helpers (the latter is where "actionable in one read" actually happens —
+  see Decisions).
+- `src/mcp/handlers.ts` — the three tool bodies. `finalize` is the real
+  orchestration: `getDraft` → `assertValid` (Step 6) → `fetchDocumentFigures`
+  (Step 5) → `assembleEpub` (Step 4) → `deriveSlug` + write
+  `books/<slug>.epub` → `publishDocument` (Step 7) → return the DESIGN.md
+  §7 result shape.
+- `src/mcp/server.ts` — `handleMcpMessage`, the JSON-RPC dispatcher:
+  `initialize`, `ping`, `tools/list`, `tools/call`, plus notification
+  handling (202, no body) and protocol-level error responses.
+- `src/mcp/index.ts` — barrel export.
+- `src/index.ts` — `handleMcp` now calls `handleMcpMessage` instead of
+  returning the Step 2 stub.
+- `src/epub/length.ts` — added `targetMinutesOf(metadata)`, extracted from
+  three near-identical copies of the same "target_minutes ?? pages-derived
+  ?? default 15" calculation that had accumulated in `assemble.ts`,
+  `structural.ts`, and now `handlers.ts`. Behavior unchanged, just no
+  longer duplicated a fourth time.
+- **`src/userAgent.ts` (new) + `src/images/fetch.ts` + `src/validate/sources.ts`
+  (both edited)** — see the User-Agent finding below; this is the one
+  substantive change to earlier steps' code in this step.
+- `src/mcp/server.test.ts` — 11 vitest cases: protocol version negotiation
+  (requested-and-supported, and fallback for an unrecognised one),
+  notifications get 202/no-body, `tools/list` returns exactly the three
+  tools, unknown method/tool produce the right JSON-RPC/tool-level errors,
+  `begin_document` success and validation-failure paths, `finalize` on an
+  unknown `doc_id`, `finalize` surfacing every `BuildRejectedError` issue
+  in one message, and a full `begin_document` → `add_section` → `finalize`
+  publish that checks the EPUB and catalog actually landed in R2.
+
+**A real bug, found by actually running it — not a design decision:**
+Ran the whole flow against `wrangler dev` with a real Wikipedia evidence
+URL and a real Wikimedia figure URL (the exact kind DESIGN.md §5 names as
+the expected figure source). `finalize` failed both the HEAD check and the
+image fetch with `403`. Cause: Cloudflare Workers' `fetch()` sends no
+`User-Agent` by default, and Wikipedia/Wikimedia reject unidentified
+requests. This would have silently broken the single most likely citation
+source for this tool's actual use case. Fixed by adding
+`src/userAgent.ts` (one exported constant) and sending it as the
+`User-Agent` header on both outbound fetch call sites — `fetchOneImage`
+(Step 5) and `checkSourcesAlive` (Step 6). Confirmed fixed: re-ran against
+`wrangler dev`, the HEAD check passed. This is why the step instructions
+say to verify against the real thing instead of trusting mocks — none of
+the 68 vitest cases (which all stub `fetch`) could have caught this.
+
+**Decisions:**
+- **Stateless: no `Mcp-Session-Id`.** The spec makes session IDs optional.
+  Every tool call already carries all the state that matters (`doc_id`),
+  so there's nothing a session would scope. Simpler, and a better fit for
+  a Worker with no persistent connections.
+- **No GET/SSE support on `/mcp/<secret>`.** The route layer (Step 2)
+  already returns 404 for any non-POST request there, as a deliberate
+  capability-URL auth property ("wrong secret, wrong method, wrong route
+  are all indistinguishable"). This doubles as "no GET support." The spec
+  technically wants 405 for an unsupported GET, not 404 — flagged below,
+  since it's a real (minor) spec deviation, not an oversight.
+- **Every response is a single JSON object, never SSE.** The spec requires
+  clients to support both `Content-Type: application/json` and
+  `text/event-stream`; our tool calls are fast enough that streaming buys
+  nothing.
+- **No JSON-RPC batching.** Removed in the current spec version anyway;
+  each POST is one message, matching the spec's actual requirement.
+- **Tool execution errors (`isError: true`) vs. JSON-RPC protocol
+  errors** are used exactly per the spec's own distinction: a malformed
+  request or unknown tool/method is a protocol error; anything about the
+  *document* (validation failure, dead source, missing draft) is a tool
+  result with `isError: true` and a plain-text message. `errorResult()`
+  just does `err.message` — every error type this step catches
+  (`ValidationError`, `DraftNotFoundError`, `BuildRejectedError`,
+  `FigureFetchError`, `TooManyFiguresError`) already produces a
+  one-message, actionable string at the source, so there's no
+  reformatting to do here.
+- **`model` in the colophon is hardcoded `"Claude"`**, not derived from
+  the MCP client's `clientInfo` sent during `initialize`. This session's
+  `handleMcpMessage` is stateless per-request (no session storage), so
+  `clientInfo` from `initialize` isn't available by the time `finalize` is
+  called — plumbing it through would mean adding session state solely for
+  a colophon string. Answers Step 4's open question, but not the way
+  originally guessed (a specific model version) — flagged below in case
+  that's not the answer Rareș wanted.
+- **Origin header validation (spec's DNS-rebinding guidance) skipped
+  deliberately.** That guidance protects locally-bound servers a browser
+  page could reach; this Worker runs on the public internet behind a
+  capability URL, which is DESIGN.md's actual chosen security model (§6).
+
+**Deviations:**
+- `/mcp/<secret>` returns 404 instead of 405 for GET, per the capability-URL
+  auth decision above — a real, if minor, divergence from the Streamable
+  HTTP spec's letter, kept deliberately for the security property Step 2
+  already established.
+- `src/images/fetch.ts` and `src/validate/sources.ts` now send a
+  `User-Agent` header neither DESIGN.md nor earlier steps mentioned —
+  necessary fix, not a deviation from anything DESIGN.md specified.
+
+**Next step needs to know:**
+- **This has not been tested against the real Claude MCP client**, only
+  against the spec's documented request/response shapes and a local
+  `wrangler dev` instance driven by hand-built JSON-RPC over `curl`. Step
+  9's "add as a custom connector" is the first time this meets an actual
+  MCP client implementation — if something about real-client behavior
+  doesn't match what's implemented here (e.g. it insists on GET/SSE, or
+  sends batched requests), that's the first place to look.
+- During manual testing, a real Wikimedia image URL intermittently
+  returned `429` specifically when fetched *through* `wrangler dev`
+  (Miniflare/workerd), while the identical URL succeeded every time via
+  direct `curl`/Node `fetch` from the same machine. Never reproduced
+  against a non-Wikimedia host. Most likely a local-dev-only artifact
+  (shared/sandboxed egress IP, or workerd's HTTP client fingerprint being
+  flagged by Wikimedia's bot detection independent of `User-Agent`) rather
+  than a bug in this code — but worth watching for on the real deployed
+  Worker (which egresses from Cloudflare's own network, not a local
+  sandbox) before assuming it's resolved.
+- `handleFinalize` calls `deriveSlug` then immediately writes
+  `books/<slug>.epub`, then `publishDocument` — in that order, matching
+  what Step 7's PROGRESS entry said it would assume.
+
+**Open questions:**
+- Is hardcoded `"Claude"` an acceptable answer for the colophon's "model"
+  field, or does surfacing the actual client/model identity matter enough
+  to add session state for it?
+- Is returning 404 instead of the spec's 405 for GET on `/mcp/<secret>`
+  fine to keep permanently, or should Rareș confirm the actual Claude
+  connector never needs GET before treating this as settled?
+
+**Suggested commit:** `feat: MCP server (Streamable HTTP), three tools wired end to end`

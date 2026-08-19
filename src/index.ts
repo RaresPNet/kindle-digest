@@ -1,6 +1,7 @@
 import type { Env } from "./types";
 import { constantTimeEqual } from "./auth";
 import { serveOpds } from "./opds";
+import { handleMcpMessage } from "./mcp";
 
 /**
  * A wrong path secret must be indistinguishable from a nonexistent path —
@@ -23,10 +24,16 @@ async function handleHealth(env: Env): Promise<Response> {
   }
 }
 
-async function handleMcp(_request: Request, _env: Env): Promise<Response> {
-  // Transport and tools land in Step 8. This step only proves that auth
-  // and dispatch reach here.
-  return Response.json({ ok: true, stub: "mcp" });
+async function handleMcp(request: Request, env: Env): Promise<Response> {
+  const body = await request.text();
+  const origin = new URL(request.url).origin;
+  const result = await handleMcpMessage(body, env, origin);
+
+  if (result.status === 202) return new Response(null, { status: 202 });
+  return new Response(result.body, {
+    status: result.status,
+    headers: { "content-type": "application/json" },
+  });
 }
 
 async function handleOpds(subpath: string, env: Env): Promise<Response> {

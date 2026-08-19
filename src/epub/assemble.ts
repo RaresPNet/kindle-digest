@@ -10,7 +10,7 @@ import { renderOpf } from "./opf";
 import { CONTAINER_XML, MIMETYPE, STYLE_CSS } from "./container";
 import { chapterFilename } from "./filenames";
 import { countWords } from "./wordcount";
-import { WORDS_PER_MINUTE, WORDS_PER_PAGE, DEFAULT_TARGET_MINUTES } from "./length";
+import { WORDS_PER_MINUTE, targetMinutesOf } from "./length";
 
 export interface AssembleInput {
   draft: Draft;
@@ -46,11 +46,7 @@ export function assembleEpub(input: AssembleInput): AssembleResult {
   const words = countWords(sections);
   const estMinutes = Math.round(words / WORDS_PER_MINUTE);
   const targetIsApproximate = draft.metadata.target_pages !== undefined;
-  const targetMinutes =
-    draft.metadata.target_minutes ??
-    (draft.metadata.target_pages !== undefined
-      ? Math.round((draft.metadata.target_pages * WORDS_PER_PAGE) / WORDS_PER_MINUTE)
-      : DEFAULT_TARGET_MINUTES);
+  const targetMinutes = targetMinutesOf(draft.metadata);
 
   const files: Zippable = {
     mimetype: [strToU8(MIMETYPE), { level: 0 }],
