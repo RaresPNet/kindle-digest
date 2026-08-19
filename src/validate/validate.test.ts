@@ -177,25 +177,44 @@ describe("validateDraft — warnings", () => {
 
   it("W_LENGTH_DEVIATION: actual read time more than 25% off target", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(okHead()));
-    const section = citedProseSection({ evidence: [] });
-    section.blocks = [{ type: "prose", xhtml: "<p>Just a few words here.</p>" }];
+    const section = citedProseSection();
+    section.blocks = [
+      {
+        type: "prose",
+        xhtml:
+          '<p>Just a few words here<a epub:type="noteref" role="doc-noteref" href="#e1"><sup>*</sup></a>.</p>',
+      },
+    ];
     const { errors, warnings } = await validateDraft(draft([section], { target_minutes: 30 }));
     expect(errors).toEqual([]);
     expect(warnings.map((w) => w.code)).toContain("W_LENGTH_DEVIATION");
   });
 
-  it("W_UNCITED_SECTION: prose with no citations at all", async () => {
+  it("W_UNCITED_SECTION: prose with no citations at all, elsewhere in a cited document", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(okHead()));
-    const section: Section = {
+    const uncited: Section = {
       section_key: "s1",
       heading: "H",
       blocks: [{ type: "prose", xhtml: "<p>No citations here.</p>" }],
       figures: [],
       evidence: [],
     };
-    const { errors, warnings } = await validateDraft(draft([section]));
+    const { errors, warnings } = await validateDraft(draft([uncited, citedProseSection()]));
     expect(errors).toEqual([]);
     expect(warnings.map((w) => w.code)).toContain("W_UNCITED_SECTION");
+  });
+
+  it("E_NO_CITATIONS: no noteref anywhere in the document, hard failure not a warning", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(okHead()));
+    const section: Section = {
+      section_key: "s1",
+      heading: "H",
+      blocks: [{ type: "prose", xhtml: "<p>No citations anywhere in this document.</p>" }],
+      figures: [],
+      evidence: [],
+    };
+    const { errors } = await validateDraft(draft([section]));
+    expect(errors.map((e) => e.code)).toContain("E_NO_CITATIONS");
   });
 
   it("a clean document has no errors and no warnings", async () => {

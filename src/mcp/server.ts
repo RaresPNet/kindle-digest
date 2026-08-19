@@ -1,7 +1,14 @@
 import type { Env } from "../types";
 import { JsonRpcErrorCode, RpcError, isNotification } from "./protocol";
 import { TOOLS } from "./tools";
-import { handleBeginDocument, handleAddSection, handleFinalize } from "./handlers";
+import {
+  handleBeginDocument,
+  handleAddSection,
+  handleFinalize,
+  handleFindImages,
+  handleListDocuments,
+  handleDeleteDocument,
+} from "./handlers";
 
 // The latest version this server speaks. DESIGN.md/IMPLEMENTATION_PLAN.md
 // Step 8 called this the highest-risk step and said to check the current
@@ -120,12 +127,18 @@ async function dispatch(
       const name = params.name;
       const args = params.arguments ?? {};
       switch (name) {
+        case "find_images":
+          return handleFindImages(env, args);
         case "begin_document":
           return handleBeginDocument(env, args);
         case "add_section":
           return handleAddSection(env, args);
         case "finalize":
           return handleFinalize(env, args, origin);
+        case "list_documents":
+          return handleListDocuments(env, args);
+        case "delete_document":
+          return handleDeleteDocument(env, args);
         default:
           throw new RpcError(JsonRpcErrorCode.InvalidParams, `Unknown tool: ${String(name)}`);
       }

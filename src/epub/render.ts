@@ -61,10 +61,16 @@ function renderBlock(
       }
       const filename = figureFilename(indexed.number, image.contentType);
       const { figure } = indexed;
+      // author/source are optional on the authored Figure type (the
+      // commons_title path leaves them for server-side resolution), but by
+      // the time assemble() runs, resolveDraftFigures() + validation have
+      // already guaranteed both are non-empty strings.
+      const author = figure.author ?? "";
+      const source = figure.source ?? "";
       return (
         `<figure><img src="../images/${filename}" alt="${escapeXml(figure.caption)}"/>` +
-        `<figcaption>${escapeXml(figure.caption)} — ${escapeXml(figure.author)}, ` +
-        `<a href="${escapeXml(figure.source)}">${escapeXml(figure.source)}</a></figcaption>` +
+        `<figcaption>${escapeXml(figure.caption)} — ${escapeXml(author)}, ` +
+        `<a href="${escapeXml(source)}">${escapeXml(source)}</a></figcaption>` +
         `</figure>`
       );
     }

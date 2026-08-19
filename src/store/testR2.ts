@@ -47,6 +47,9 @@ export function createTestR2Bucket(): R2Bucket {
     async head(key: string) {
       return objects.has(key) ? ({} as R2Object) : null;
     },
+    async delete(key: string | string[]) {
+      for (const k of Array.isArray(key) ? key : [key]) objects.delete(k);
+    },
   };
 
   return bucket as R2Bucket;

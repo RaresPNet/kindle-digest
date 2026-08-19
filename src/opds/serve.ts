@@ -19,17 +19,6 @@ export async function serveOpds(subpath: string, env: Env): Promise<Response> {
   if (subpath === "/catalog.xml") {
     return serveStoredObject(env, "catalog/root.xml", ATOM_XML);
   }
-  if (subpath === "/all.xml") {
-    return serveStoredObject(env, "catalog/all.xml", ATOM_XML);
-  }
-  if (subpath === "/recent.xml") {
-    return serveStoredObject(env, "catalog/recent.xml", ATOM_XML);
-  }
-
-  const topicMatch = subpath.match(/^\/topic\/([^/]+)\.xml$/);
-  if (topicMatch) {
-    return serveStoredObject(env, `catalog/topic/${topicMatch[1]}.xml`, ATOM_XML);
-  }
 
   const bookMatch = subpath.match(/^\/books\/([^/]+)\.epub$/);
   if (bookMatch) {

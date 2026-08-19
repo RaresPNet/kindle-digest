@@ -93,13 +93,18 @@ export async function fetchDocumentFigures(sections: Section[]): Promise<Map<str
 
   const entries = await Promise.all(
     [...indexed.entries()].map(async ([key, indexedFigure]) => {
+      // By the time this runs, commons_title figures have already been
+      // resolved to a url (src/images/resolve.ts); a still-missing url here
+      // means the figure was malformed before it ever reached validation.
+      const url = indexedFigure.figure.url ?? "";
       try {
-        return [key, await fetchOneImage(indexedFigure.figure.url)] as const;
+        if (!url) throw new Error("no url or resolvable commons_title");
+        return [key, await fetchOneImage(url)] as const;
       } catch (err) {
         throw new FigureFetchError(
           indexedFigure.sectionKey,
           indexedFigure.figure.id,
-          indexedFigure.figure.url,
+          url,
           (err as Error).message
         );
       }

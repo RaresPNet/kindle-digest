@@ -8,6 +8,7 @@ import type { FetchedImage } from "./render";
 export interface OpfInput {
   uuid: string;
   metadata: DocumentMetadata;
+  model: string;
   chapterCount: number;
   generatedAt: Date;
   figures: Map<string, IndexedFigure>; // keyed by figureKey(), value carries the assigned number
@@ -23,6 +24,13 @@ export function renderOpf(input: OpfInput): string {
     .map((tag) => `<dc:subject>${escapeXml(tag)}</dc:subject>`)
     .join("\n");
   const description = `<dc:description>${escapeXml(metadata.summary)}</dc:description>`;
+
+  // dc:title carries the on-device disambiguation that dc:creator used to
+  // (ROUND2.md Group 4) — omitting dc:creator drops the " - Claude" suffix
+  // KOReader appends to every title, which was noise on a single-author shelf.
+  const dateStr = input.generatedAt.toISOString().slice(0, 10);
+  const topic = metadata.topic_tags[0];
+  const displayTitle = topic ? `${metadata.title} — ${topic} — ${dateStr}` : metadata.title;
 
   const chapterManifest: string[] = [];
   const chapterSpine: string[] = [];
@@ -49,8 +57,8 @@ export function renderOpf(input: OpfInput): string {
     `<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">\n` +
     `<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n` +
     `<dc:identifier id="pub-id">urn:uuid:${input.uuid}</dc:identifier>\n` +
-    `<dc:title>${escapeXml(metadata.title)}</dc:title>\n` +
-    `<dc:creator>Claude</dc:creator>\n` +
+    `<dc:title>${escapeXml(displayTitle)}</dc:title>\n` +
+    `<dc:contributor>${escapeXml(input.model)}</dc:contributor>\n` +
     `<dc:language>en</dc:language>\n` +
     `${description}\n` +
     `${subjects}\n` +

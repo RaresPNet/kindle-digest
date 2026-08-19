@@ -11,10 +11,17 @@ export type Block =
 
 export interface Figure {
   id: string;
-  url: string;
+  /** One of url/commons_title is required. Explicit url path: author and source are required. */
+  url?: string;
+  /** Alternative to url — a Wikimedia Commons file title (e.g. "File:Foo.jpg"). When present,
+   *  the Worker resolves the thumbnail url, author and source page itself; the model supplies
+   *  only id and caption. */
+  commons_title?: string;
   caption: string;
-  author: string;
-  source: string;
+  /** Required on the explicit-url path; resolved server-side when commons_title is used. */
+  author?: string;
+  /** The page the image came from, not the file URL. Same requiredness as author. */
+  source?: string;
 }
 
 export interface Evidence {
@@ -34,6 +41,8 @@ export interface DocumentMetadata {
   topic_tags: string[];
   target_minutes?: number;
   target_pages?: number;
+  /** The authoring model's own identifier, for the colophon. Falls back to "Claude" when absent. */
+  model?: string;
 }
 
 export interface SectionInput {

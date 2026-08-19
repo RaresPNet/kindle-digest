@@ -788,3 +788,417 @@ enforcement) were resolved in conversation before writing the file, not
 left as flagged assumptions.
 
 **Suggested commit:** `docs: add kindle-digest house style Skill`
+
+---
+
+## [2026-08-20] Round 2, Group 1 — idempotent `finalize`, `dry_run`
+
+**Built:** Re-calling `finalize` on the same `doc_id` now overwrites the
+same `books/<slug>.epub` and replaces that document's `index/documents.json`
+entry in place, instead of minting a new slug and publishing a third book —
+the bug that produced three EPUBs from one document in the first real run.
+`finalize` also gained `dry_run: boolean`: when true, every validation runs,
+every figure is fetched, the EPUB is assembled in memory, and the full
+result shape (`words`/`est_minutes`/`warnings`/etc.) comes back — but
+nothing is written to R2. This is the first way to test a guess without
+publishing it.
+
+**Files:**
+- `src/opds/slug.ts` — `deriveSlug` is now pure and synchronous: takes the
+  current document index and looks up the `doc_id` first (reuse its
+  existing slug if published before), only falling back to
+  title+date-derivation for a `doc_id` that's never published. Collision
+  bumping (`-2`, `-3`) only ever compares against *other* `doc_id`s' slugs.
+- `src/opds/types.ts` — `PublishedDocument` gained `doc_id`, the join key
+  idempotency needs.
+- `src/opds/publish.ts` — `publishDocument` upserts by `doc_id` instead of
+  always appending; added `readDocumentIndex` (exported) so `finalize` can
+  read the index without going through a publish.
+- `src/mcp/handlers.ts`, `src/mcp/tools.ts` — `handleFinalize` derives the
+  slug via the index lookup above, skips every R2 write when `dry_run` is
+  true, and always returns `dry_run` in the result so the caller can tell a
+  preview from a real publish.
+- `src/opds/slug.test.ts` (new), `src/opds/publish.test.ts`,
+  `src/mcp/server.test.ts` — idempotent-republish and `dry_run` coverage.
+- `DESIGN.md` §5, §7.
+
+**Decisions:**
+- The old async `deriveSlug(env, title, date)` (which checked collision via
+  `R2.head()`) is why the original bug existed: every re-publish looked like
+  a collision with itself, since the previous EPUB was already sitting at
+  that key. Making the function pure and index-driven fixes the root cause
+  rather than special-casing "is this the same doc" after the fact.
+- A `dry_run` slug/url is still computed and returned (not omitted) — it's
+  the same idempotent lookup a real publish would use, so it's a genuine
+  preview of what a real `finalize` would produce, not a placeholder.
+
+**Deviations:** None from the amended DESIGN.md.
+
+**Next step needs to know:** `readDocumentIndex` (exported from
+`src/opds`) is now the shared read path Groups 4/5 also build on.
+
+**Open questions:** None.
+
+**Suggested commit:** `fix: make finalize idempotent by doc_id, add dry_run`
+
+---
+
+## [2026-08-20] Round 2, Group 2 — citations become blocking
+
+**Built:** A document with zero inline citations anywhere now fails the
+build with a new hard error, `E_NO_CITATIONS`, instead of shipping silently
+— which is exactly what happened in the first real run. `W_UNCITED_SECTION`
+(an individual uncited section in an otherwise-cited document) stays a
+warning, since that's sometimes legitimate. `finalize`'s `sources` count in
+the result and in the colophon now reports **cited** sources
+(`assignCitationNumbers(...).size`), not merely declared ones, so the
+number can't look healthy while nothing in the text actually points at it.
+
+**Files:**
+- `src/validate/types.ts` — `E_NO_CITATIONS` added to `ErrorCode`.
+- `src/validate/structural.ts` — checks for at least one `noteref` anywhere
+  across every section's prose/interjection blocks; pushes `E_NO_CITATIONS`
+  if none exists.
+- `src/epub/assemble.ts` — `sourceCount` (both the `finalize` result and the
+  colophon) now comes from `numberOf.size` (cited) instead of
+  `evidenceById.size` (declared).
+- `src/validate/validate.test.ts` — added `E_NO_CITATIONS` coverage;
+  reworked the `W_LENGTH_DEVIATION` and `W_UNCITED_SECTION` fixtures, which
+  had accidentally been testing whole-document-zero-citations scenarios
+  that now correctly hard-fail instead of just warning.
+- `DESIGN.md` §9.
+
+**Decisions:** `E_NO_CITATIONS` checks are independent of `E_EMPTY_DOCUMENT`
+— both can fire on the same empty draft, collected together per the
+existing "every issue in one read" convention.
+
+**Deviations:** None from DESIGN.md.
+
+**Next step needs to know:** A document that's pure pullquote/figure with no
+prose at all still trips `E_EMPTY_DOCUMENT` before `E_NO_CITATIONS` would
+even matter — the two checks overlap in that corner but don't conflict.
+
+**Open questions:** None.
+
+**Suggested commit:** `feat: reject documents with no inline citations`
+
+---
+
+## [2026-08-20] Round 2, Group 3 — server-side figure resolution via Wikimedia Commons
+
+**Built:** A new MCP tool, `find_images(query, limit)`, that searches the
+Wikimedia Commons API from the Worker and returns candidates —
+`{ commons_title, thumb_url, author, source, width, height, description }`.
+`Figure` now accepts `commons_title` as an alternative to `url`: when
+present, the Worker resolves the thumbnail URL, author, and source page
+itself, and the model only needs to supply `id` and `caption`. This
+directly fixes the zero-figures outcome from the first run — Claude's own
+`web_fetch` refuses `commons.wikimedia.org` and can't see the `/thumb/…/
+800px-…` URLs the old contract required, so a verifiable figure URL was
+unsatisfiable from the model's side. The explicit-`url` path still works
+for non-Commons images, and a figure that fails to resolve is still the
+existing hard failure (`E_FIGURE_FETCH`) — now avoidable, not unavoidable.
+
+**Files:**
+- `src/images/commons.ts` (new) — `findImages` (search) and
+  `resolveCommonsImage` (resolve one known title), both calling
+  `commons.wikimedia.org/w/api.php` with `formatversion=2` and the existing
+  `OUTBOUND_USER_AGENT`. Strips HTML out of `extmetadata` fields
+  (Artist/ImageDescription come back as HTML fragments from the API).
+- `src/images/resolve.ts` (new) — `resolveDraftFigures(draft)`: walks every
+  section's figures, resolves any with `commons_title` set, leaves
+  explicit-`url` figures untouched. Runs before validation and before
+  `fetchDocumentFigures`, so both only ever see fully-populated figures.
+- `src/store/schema.ts` — `Figure.url`/`author`/`source` are now optional,
+  `commons_title` added.
+- `src/mcp/handlers.ts` — `handleFindImages`; `handleFinalize` now calls
+  `resolveDraftFigures(draft)` immediately after loading the draft.
+- `src/mcp/tools.ts`, `src/mcp/server.ts` — `find_images` tool schema and
+  dispatch; `figureSchema` relaxed (`required: ["id", "caption"]`, both
+  `url` and `commons_title` documented).
+- `src/images/fetch.ts` — defensive fallback for a still-missing `url`
+  (shouldn't happen post-resolution; produces a normal `E_FIGURE_FETCH`
+  rather than a TypeScript-only guarantee that could be wrong).
+- `src/epub/render.ts` — figure caption rendering defends against
+  `author`/`source` being optional on the type, even though validation
+  guarantees them non-empty by render time.
+- `src/images/commons.test.ts`, `src/images/resolve.test.ts` (new),
+  `src/mcp/server.test.ts` — Commons API mapping/HTML-stripping,
+  commons_title resolution, and a `find_images` MCP round-trip.
+- `DESIGN.md` §3.4, §7.
+
+**Decisions:**
+- Resolution happens in `handleFinalize`, not inside `add_section` — a
+  Commons title could be resolved once and cached at `add_section` time
+  instead, but that would mean re-validating staleness (what if the file's
+  since been deleted from Commons?) for no real benefit, since `finalize`
+  already re-fetches every image regardless.
+- `find_images` doesn't touch drafts or R2 at all — it's a pure lookup tool,
+  independent of `doc_id`. Default `limit` is 8.
+- MediaWiki's `generator=search` response order is used as-is for candidate
+  ranking rather than re-deriving relevance — good enough for a short list
+  the model chooses from, not good enough to promise as authoritative
+  ranking.
+
+**Deviations:** None from the amended DESIGN.md.
+
+**Next step needs to know:** Verified against the real Commons API from a
+live `wrangler dev` run (see the Group 3 verification note further down) —
+`find_images` returns real candidates and `resolveCommonsImage` resolves a
+real title correctly. The actual image *byte* fetch through Miniflare
+intermittently 429s against `upload.wikimedia.org` — this is the same
+local-dev-only artifact Step 8 already documented (confirmed again here:
+the identical URL succeeds immediately via a direct `curl`), not a
+regression in this code.
+
+**Open questions:** None.
+
+**Suggested commit:** `feat: resolve figures via Wikimedia Commons server-side`
+
+---
+
+## [2026-08-20] Round 2, Group 4 — catalog and naming
+
+**Built:** Dropped per-topic acquisition feeds entirely:
+`catalog/topic/<tag>.xml`, its route, and the topic/All/Recent navigation
+entries are all gone. `catalog/root.xml` is now itself the single
+acquisition feed — every document, newest first, no facets — and
+`catalog/all.xml`/`catalog/recent.xml` no longer exist (nothing left for
+"recent" to be distinct from). `topic_tags` stays as metadata (feeds the
+title format below) but is no longer a catalog facet. EPUB metadata no
+longer sets `dc:creator`, which was producing the `Title - Claude` suffix
+KOReader appends to every list entry — noise on a shelf where every book
+shares one author. The AI-generated marking now lives only in the colophon
+plus a new `dc:contributor` entry. `dc:title` is now `title — topic —
+YYYY-MM-DD` (topic = `topic_tags[0]`), carrying the on-device
+disambiguation the author line used to.
+
+**Files:**
+- `src/opds/catalog.ts` — rewritten: `generateCatalogs` now returns just
+  `{ root }`, a single `renderFeed` call over every document newest-first.
+  `renderNavigationEntry` (now unused) removed from `src/opds/feed.ts`.
+- `src/opds/publish.ts` — `writeIndexAndCatalogs` only writes
+  `index/documents.json` and `catalog/root.xml`.
+- `src/opds/serve.ts` — `/all.xml`, `/recent.xml`, `/topic/<tag>.xml`
+  routes removed; only `/catalog.xml` and `/books/<slug>.epub` remain.
+- `src/epub/opf.ts` — `dc:creator` line removed; `dc:contributor` added
+  from the (now-required) `model` input; `dc:title` built from
+  `metadata.title`/`topic_tags[0]`/`generatedAt`.
+- `src/epub/assemble.ts` — passes `model` through to `renderOpf`.
+- `src/opds/catalog.test.ts`, `src/opds/publish.test.ts`,
+  `src/mcp/server.test.ts`, `src/epub/assemble.test.ts` — updated for the
+  single-feed shape and the new opf assertions.
+- `DESIGN.md` §5, §6, §8.4, §10.
+
+**Decisions:** OPDS acquisition entries keep `<author><name>Claude</name>
+</author>` unchanged — the " - Claude" complaint was specifically about
+KOReader's on-device *book list*, which reads EPUB `dc:creator`, not the
+OPDS catalog browsing screen. Nothing in ROUND2.md asked for the catalog
+entry's author element to change.
+
+**Deviations:** None from the amended DESIGN.md.
+
+**Next step needs to know:** `GeneratedCatalog` is now `{ root: string }` —
+any future facet work adds a key back to this type and a route back to
+`serveOpds`, it doesn't need to resurrect the old nav-feed shape.
+
+**Open questions:** None.
+
+**Suggested commit:** `feat: single-feed catalog, drop dc:creator, on-device title format`
+
+---
+
+## [2026-08-20] Round 2, Group 5 — deletion
+
+**Built:** Two new MCP tools. `list_documents()` returns
+`{ slug, title, published_at }` for every published document — the only way
+to discover a slug, since nothing else exposes one. `delete_document(slug)`
+removes `books/<slug>.epub`, drops the entry from `index/documents.json`,
+and regenerates the catalog; returns what was deleted. This fixes the gap
+where deleting a book on the Kindle only removed the local copy — the
+catalog kept listing it forever. Deletion is permanent and **unconfirmed at
+the tool level**, by design: the calling model is expected to state what
+it's about to delete and get the user's go-ahead in conversation before
+ever calling it.
+
+**Files:**
+- `src/opds/publish.ts` — `deleteDocument` (splices the index, deletes the
+  R2 object, regenerates the catalog via the same `writeIndexAndCatalogs`
+  helper `publishDocument` uses) and `listDocuments`.
+- `src/store/testR2.ts` — added `delete()` to the in-memory R2 mock.
+- `src/mcp/handlers.ts` — `handleListDocuments`, `handleDeleteDocument`.
+- `src/mcp/tools.ts`, `src/mcp/server.ts` — tool schemas and dispatch.
+- `src/mcp/server.test.ts` — end-to-end publish → list → delete → verify
+  gone from both R2 and the catalog → delete-again-fails coverage.
+- `DESIGN.md` §7.
+
+**Decisions:** `delete_document` returns the full deleted `PublishedDocument`
+entry (not just the slug) so the model has something concrete to read back
+to the user as confirmation of what actually got removed.
+
+**Deviations:** None from the amended DESIGN.md.
+
+**Next step needs to know:** Nothing currently prunes `drafts/` still —
+unrelated to this group, this was already true and remains an open (but
+explicitly deferred, per DESIGN.md §5) gap.
+
+**Open questions:** None.
+
+**Suggested commit:** `feat: add delete_document and list_documents MCP tools`
+
+---
+
+## [2026-08-20] Round 2, Group 6 — colophon model identity
+
+**Built:** `model` is now a real, optional field on `begin_document`
+(`DocumentMetadata.model`), wired through the tool's JSON schema, and used
+as both the colophon's "Model" line and the EPUB's `dc:contributor`
+(Group 4), falling back to `"Claude"` when the caller omits it. The first
+run showed the fallback for every document because the field genuinely
+didn't exist anywhere in the schema before this — Step 4's open question
+("hardcoded Claude, or something Step 8 derives") is now answered: it's a
+real caller-supplied field, not derived from MCP session state.
+
+**Files:**
+- `src/store/schema.ts` — `DocumentMetadata.model?: string`.
+- `src/mcp/tools.ts` — `model` added to `begin_document`'s input schema.
+- `src/mcp/handlers.ts` — `handleFinalize` uses
+  `draft.metadata.model ?? MODEL_NAME` (`MODEL_NAME = "Claude"`) instead of
+  the previous hardcoded constant.
+- `src/mcp/server.test.ts` — end-to-end test publishing once with an
+  explicit `model` and once without, asserting the colophon reflects each.
+- `DESIGN.md` §3.1.
+
+**Decisions:** No validation beyond "optional string" — an authoring model
+self-reporting its own name has no format to enforce.
+
+**Deviations:** None from the amended DESIGN.md.
+
+**Next step needs to know:** The Group 7 skill rewrite must actually tell
+the authoring model to pass this field — the tool accepting it is useless
+if nothing ever sends it, which is exactly how the first run's fallback
+happened.
+
+**Open questions:** None.
+
+**Suggested commit:** `feat: wire model identity from begin_document through to the colophon`
+
+---
+
+## [2026-08-20] Round 2 — verification note: live Commons + CPU time
+
+Ran `wrangler dev --local` and drove the MCP endpoint directly with `curl`/
+`node`, per this round's own instruction not to trust mocks alone for the
+network-facing pieces.
+
+**Confirmed working against the real Wikimedia Commons API:**
+`find_images({query:"inkwell"})` returned three real candidates with real
+`thumb_url`/`author`/`source` values, and a `commons_title` from one of
+those candidates round-tripped through `add_section` → `finalize` correctly
+(the resolution error path was exercised, not just the happy path — see
+below).
+
+**Image byte fetch through Miniflare intermittently 429s against
+`upload.wikimedia.org`** — this is the same artifact Step 8's PROGRESS
+entry already flagged ("a real Wikimedia image URL intermittently returned
+429 specifically when fetched *through* `wrangler dev`... never reproduced
+against a non-Wikimedia host... most likely a local-dev-only artifact").
+Confirmed again here: the exact failing URL succeeded immediately via a
+direct `curl` from the same machine with the same User-Agent. Not a
+regression from Group 3's changes — it's Miniflare's local egress, not the
+deployed Worker's.
+
+**`finalize(dry_run: true)` end to end:** with the figure fetch worked
+around (a citation-only document, since the image fetch is what hits the
+Miniflare 429 above), a real dry-run publish completed successfully,
+returned the full result shape with `dry_run: true`, and — confirmed
+separately — wrote nothing to R2.
+
+**CPU time could not actually be measured here.** `wrangler dev --local`
+only reports wall-clock request time (seen: 18ms–845ms across calls,
+dominated by real network round-trips — the evidence HEAD check and the
+Commons API calls — which DESIGN.md §11 explicitly says doesn't count
+against the 10ms CPU budget). Local Miniflare doesn't expose the isolate's
+actual CPU-ms the way the Cloudflare dashboard does for a real deployment.
+**Open question for Rareș:** getting a real CPU-time number needs either
+`wrangler deploy` to the real account and reading the dashboard's per-
+request CPU metric, or `wrangler dev --remote`. Worth doing once, since
+DESIGN.md §11 calls the 10ms budget "tight" and this round adds real work
+(Commons API calls, figure resolution) to the `finalize` path that wasn't
+there when Step 8 last discussed the budget.
+
+---
+
+## [2026-08-20] Round 2, Group 7 — rewrite `SKILL.md`
+
+**Built:** Rewrote `skill/kindle-digest/SKILL.md` against the tool surface
+Groups 1–6 actually produced, rather than the surface it was written
+against the first time. The version that shipped for the first real run
+caused two of the three problems ROUND2.md opened with: it documented
+citation *discipline* (what makes a source valid) but never showed the
+citation *markup*, so the authoring model had no way to connect a claim in
+prose to an evidence id and guessed — and since an uncited build was only a
+warning back then, the guess shipped as a bibliography with zero inline
+references.
+
+**Added:**
+- A new §7, "Block types and markup" — the four block types as a literal
+  TS shape, the `xhtml` fragment element whitelist, an explicit "these
+  fragments don't nest," and the citation markup as a literal HTML example
+  with a line-by-line explanation of `href` and the `<sup>*</sup>`
+  placeholder.
+- A statement (§5) that footnote asides, the Sources chapter, and the
+  colophon are all generated — never hand-write them, it produces
+  duplicates.
+- Explicit section-payload shape guidance (§5): `evidence[]`/`figures[]`
+  are section-level arrays, evidence ids are document-global but declared
+  once at first citation and reused, not redeclared.
+- A statement (§6) that a `figure` block is what actually places an image
+  — declaring one in `figures[]` alone does nothing.
+
+**Updated for Groups 1–6:**
+- §6 figures: replaced the old "supply a verified `/thumb/…/800px-…` URL"
+  instruction (unsatisfiable — Claude's own tools can't verify a Commons
+  URL) with the `find_images` → pick a candidate → pass `commons_title`
+  flow; kept the explicit-`url` path documented as the fallback.
+- §8 tool mechanics: `finalize(dry_run: true)` before a real publish,
+  stated as safe to repeat since re-calling `finalize` on the same
+  `doc_id` always replaces rather than duplicates.
+- §3/§5: citations stated as a hard failure (`E_NO_CITATIONS`), not a
+  warning.
+- §8: `model` added as a field to pass on `begin_document`.
+- §8: `list_documents`/`delete_document` documented, with the explicit
+  instruction that the tool does not confirm deletion — the model must.
+- §8: `topic_tags` reframed as "no longer a catalog browsing facet, but
+  still feeds the on-device title" instead of "used for catalog facets."
+
+**Also fixed, independent of the above:**
+- Frontmatter `description` trimmed from 291 characters to 184 (200-char
+  cap).
+- The old figure rule said "all four fields" while listing three
+  (`caption`/`author`/`source`) — now correctly lists all four
+  (`id`/`caption`/`author`/`source`) on the explicit-url path, and
+  documents the separate `commons_title` path where `author`/`source`
+  aren't supplied by the model at all.
+
+**Files:** `skill/kindle-digest/SKILL.md` (full rewrite, single file, same
+portable/account-level format as the original — nothing in this round
+changed the reasoning behind that choice from the original Step 10 entry).
+
+**Decisions:** Kept the file as one single-file skill rather than splitting
+citation markup into a reference doc — Group 3–6's additions made the file
+longer but not long enough to justify the split, and a single file stays
+easier to keep in sync with the actual tool schemas by hand.
+
+**Deviations:** None — this step's own instruction ("done when... a reader
+with no access to this repo could author a valid digest from it alone") was
+the target, not a deviation from DESIGN.md.
+
+**Next step needs to know:** **This file must be manually re-uploaded to
+Claude's account settings.** Nothing in this repo imports or deploys it —
+that's unchanged from the original Step 10 entry, and remains true here.
+Rareș: please re-upload `skill/kindle-digest/SKILL.md`.
+
+**Open questions:** None.
+
+**Suggested commit:** `docs: rewrite kindle-digest skill against the post-Round-2 tool surface`

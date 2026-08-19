@@ -3,6 +3,7 @@
  * the source catalog generation reads from. Never pruned.
  */
 export interface PublishedDocument {
+  doc_id: string;
   slug: string;
   title: string;
   subtitle?: string;

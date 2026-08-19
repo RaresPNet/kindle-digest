@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { unzipSync } from "fflate";
 import { handleMcpMessage } from "./server";
 import { createTestR2Bucket } from "../store/testR2";
 import type { Env } from "../types";
@@ -61,13 +62,16 @@ describe("handleMcpMessage — protocol basics", () => {
     expect(result.body).toBeUndefined();
   });
 
-  it("tools/list exposes exactly the three DESIGN.md §7 tools", async () => {
+  it("tools/list exposes exactly the six DESIGN.md §7 tools", async () => {
     const { body } = await handleMcpMessage(rpc("tools/list"), testEnv(), ORIGIN);
     const tools = JSON.parse(body!).result.tools;
     expect(tools.map((t: { name: string }) => t.name)).toEqual([
+      "find_images",
       "begin_document",
       "add_section",
       "finalize",
+      "list_documents",
+      "delete_document",
     ]);
     for (const tool of tools) {
       expect(tool.inputSchema).toBeTruthy();
@@ -95,6 +99,46 @@ describe("handleMcpMessage — protocol basics", () => {
     );
     const parsed = JSON.parse(body!);
     expect(parsed.error.code).toBe(-32602);
+  });
+});
+
+describe("handleMcpMessage — find_images", () => {
+  it("returns candidates from the Commons search", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            query: {
+              pages: [
+                {
+                  title: "File:Inkwell.jpg",
+                  imageinfo: [
+                    {
+                      thumburl: "https://upload.wikimedia.org/800px-inkwell.jpg",
+                      thumbwidth: 800,
+                      thumbheight: 600,
+                      extmetadata: { Artist: { value: "Jane Doe" } },
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 }
+        )
+      )
+    );
+
+    const { body } = await handleMcpMessage(
+      rpc("tools/call", { name: "find_images", arguments: { query: "inkwell" } }),
+      testEnv(),
+      ORIGIN
+    );
+    const result = JSON.parse(body!).result;
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent.candidates).toHaveLength(1);
+    expect(result.structuredContent.candidates[0].commons_title).toBe("File:Inkwell.jpg");
   });
 });
 
@@ -244,8 +288,324 @@ describe("handleMcpMessage — tool bodies", () => {
     // The EPUB and catalog were actually written to R2.
     const epubObj = await env.DIGESTS.get(`books/${result.slug}.epub`);
     expect(epubObj).not.toBeNull();
-    const catalogObj = await env.DIGESTS.get("catalog/all.xml");
+    const catalogObj = await env.DIGESTS.get("catalog/root.xml");
     const catalog = await catalogObj!.text();
     expect(catalog).toContain(`${result.slug}.epub`);
+  });
+
+  it("dry_run: true validates and assembles but writes nothing to R2", async () => {
+    const env = testEnv();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jpegResponse()));
+
+    const begin = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", {
+            name: "begin_document",
+            arguments: { title: "Dry Run Doc", summary: "S", topic_tags: ["test"], target_minutes: 3 },
+          }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    );
+    const doc_id = begin.result.structuredContent.doc_id;
+
+    await handleMcpMessage(
+      rpc("tools/call", {
+        name: "add_section",
+        arguments: {
+          doc_id,
+          section_key: "intro",
+          heading: "Intro",
+          blocks: [
+            {
+              type: "prose",
+              xhtml:
+                '<p>' +
+                Array.from({ length: 400 }, () => "word").join(" ") +
+                '<a epub:type="noteref" role="doc-noteref" href="#e1"><sup>*</sup></a>.</p>',
+            },
+          ],
+          figures: [],
+          evidence: [
+            {
+              id: "e1",
+              url: "https://example.com/e1",
+              title: "A Source",
+              retrieved_at: "2026-08-01T00:00:00Z",
+              supports: "Background.",
+            },
+          ],
+        },
+      }),
+      env,
+      ORIGIN
+    );
+
+    const dryRun = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", { name: "finalize", arguments: { doc_id, dry_run: true } }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    );
+    expect(dryRun.result.isError).toBeFalsy();
+    const result = dryRun.result.structuredContent;
+    expect(result.dry_run).toBe(true);
+    expect(result.words).toBeGreaterThan(0);
+    expect(result.slug).toContain("dry-run-doc");
+
+    // Nothing written: no book, no index, no catalog.
+    expect(await env.DIGESTS.get(`books/${result.slug}.epub`)).toBeNull();
+    expect(await env.DIGESTS.get("index/documents.json")).toBeNull();
+  });
+
+  it("re-calling finalize on the same doc_id overwrites rather than duplicating", async () => {
+    const env = testEnv();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jpegResponse()));
+
+    const begin = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", {
+            name: "begin_document",
+            arguments: { title: "Repeat Publish", summary: "S", topic_tags: ["test"], target_minutes: 3 },
+          }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    );
+    const doc_id = begin.result.structuredContent.doc_id;
+
+    await handleMcpMessage(
+      rpc("tools/call", {
+        name: "add_section",
+        arguments: {
+          doc_id,
+          section_key: "intro",
+          heading: "Intro",
+          blocks: [
+            {
+              type: "prose",
+              xhtml:
+                '<p>' +
+                Array.from({ length: 400 }, () => "word").join(" ") +
+                '<a epub:type="noteref" role="doc-noteref" href="#e1"><sup>*</sup></a>.</p>',
+            },
+          ],
+          figures: [],
+          evidence: [
+            {
+              id: "e1",
+              url: "https://example.com/e1",
+              title: "A Source",
+              retrieved_at: "2026-08-01T00:00:00Z",
+              supports: "Background.",
+            },
+          ],
+        },
+      }),
+      env,
+      ORIGIN
+    );
+
+    const first = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", { name: "finalize", arguments: { doc_id } }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    ).result.structuredContent;
+
+    const second = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", { name: "finalize", arguments: { doc_id } }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    ).result.structuredContent;
+
+    expect(second.slug).toBe(first.slug);
+
+    const indexObj = await env.DIGESTS.get("index/documents.json");
+    const index = await indexObj!.json<{ slug: string }[]>();
+    expect(index.filter((d) => d.slug === first.slug)).toHaveLength(1);
+  });
+
+  it("list_documents then delete_document removes the book and its catalog entry", async () => {
+    const env = testEnv();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jpegResponse()));
+
+    const begin = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", {
+            name: "begin_document",
+            arguments: { title: "To Delete", summary: "S", topic_tags: ["test"], target_minutes: 3 },
+          }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    );
+    const doc_id = begin.result.structuredContent.doc_id;
+
+    await handleMcpMessage(
+      rpc("tools/call", {
+        name: "add_section",
+        arguments: {
+          doc_id,
+          section_key: "intro",
+          heading: "Intro",
+          blocks: [
+            {
+              type: "prose",
+              xhtml:
+                '<p>' +
+                Array.from({ length: 400 }, () => "word").join(" ") +
+                '<a epub:type="noteref" role="doc-noteref" href="#e1"><sup>*</sup></a>.</p>',
+            },
+          ],
+          figures: [],
+          evidence: [
+            {
+              id: "e1",
+              url: "https://example.com/e1",
+              title: "A Source",
+              retrieved_at: "2026-08-01T00:00:00Z",
+              supports: "Background.",
+            },
+          ],
+        },
+      }),
+      env,
+      ORIGIN
+    );
+
+    const finalize = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", { name: "finalize", arguments: { doc_id } }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    ).result.structuredContent;
+
+    const listed = JSON.parse(
+      (await handleMcpMessage(rpc("tools/call", { name: "list_documents" }), env, ORIGIN)).body!
+    );
+    expect(listed.result.structuredContent.documents.map((d: { slug: string }) => d.slug)).toContain(
+      finalize.slug
+    );
+
+    const deleted = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", { name: "delete_document", arguments: { slug: finalize.slug } }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    );
+    expect(deleted.result.isError).toBeFalsy();
+    expect(deleted.result.structuredContent.deleted.slug).toBe(finalize.slug);
+
+    expect(await env.DIGESTS.get(`books/${finalize.slug}.epub`)).toBeNull();
+    const root = await (await env.DIGESTS.get("catalog/root.xml"))!.text();
+    expect(root).not.toContain(`${finalize.slug}.epub`);
+
+    const deleteAgain = JSON.parse(
+      (
+        await handleMcpMessage(
+          rpc("tools/call", { name: "delete_document", arguments: { slug: finalize.slug } }),
+          env,
+          ORIGIN
+        )
+      ).body!
+    );
+    expect(deleteAgain.result.isError).toBe(true);
+  });
+
+  it("passes begin_document's model through to the colophon, falling back to Claude when absent", async () => {
+    const env = testEnv();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jpegResponse()));
+
+    async function publishWithModel(model: string | undefined) {
+      const begin = JSON.parse(
+        (
+          await handleMcpMessage(
+            rpc("tools/call", {
+              name: "begin_document",
+              arguments: {
+                title: `Model Test ${model ?? "default"}`,
+                summary: "S",
+                topic_tags: ["test"],
+                target_minutes: 3,
+                ...(model ? { model } : {}),
+              },
+            }),
+            env,
+            ORIGIN
+          )
+        ).body!
+      );
+      const doc_id = begin.result.structuredContent.doc_id;
+      await handleMcpMessage(
+        rpc("tools/call", {
+          name: "add_section",
+          arguments: {
+            doc_id,
+            section_key: "intro",
+            heading: "Intro",
+            blocks: [
+              {
+                type: "prose",
+                xhtml:
+                  '<p>' +
+                  Array.from({ length: 400 }, () => "word").join(" ") +
+                  '<a epub:type="noteref" role="doc-noteref" href="#e1"><sup>*</sup></a>.</p>',
+              },
+            ],
+            figures: [],
+            evidence: [
+              {
+                id: "e1",
+                url: "https://example.com/e1",
+                title: "A Source",
+                retrieved_at: "2026-08-01T00:00:00Z",
+                supports: "Background.",
+              },
+            ],
+          },
+        }),
+        env,
+        ORIGIN
+      );
+      const finalize = JSON.parse(
+        (
+          await handleMcpMessage(rpc("tools/call", { name: "finalize", arguments: { doc_id } }), env, ORIGIN)
+        ).body!
+      ).result.structuredContent;
+      const epubObj = await env.DIGESTS.get(`books/${finalize.slug}.epub`);
+      const epubBytes = new Uint8Array(await epubObj!.arrayBuffer());
+      const files = unzipSync(epubBytes);
+      return new TextDecoder().decode(files["OEBPS/text/colophon.xhtml"]);
+    }
+
+    const withModel = await publishWithModel("Claude Opus 5");
+    expect(withModel).toContain("Claude Opus 5");
+
+    const withoutModel = await publishWithModel(undefined);
+    expect(withoutModel).toContain("Claude");
+    expect(withoutModel).not.toContain("Opus");
   });
 });

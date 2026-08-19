@@ -77,7 +77,7 @@ export function assembleEpub(input: AssembleInput): AssembleResult {
         actualMinutes: estMinutes,
         words,
         figureCount: figureIndex.size,
-        sourceCount: evidenceById.size,
+        sourceCount: numberOf.size,
       })
     ),
     { level: 2 },
@@ -101,6 +101,7 @@ export function assembleEpub(input: AssembleInput): AssembleResult {
     renderOpf({
       uuid: crypto.randomUUID(),
       metadata: draft.metadata,
+      model: input.model,
       chapterCount: sections.length,
       generatedAt: input.generatedAt,
       figures: figureIndex,
@@ -115,6 +116,9 @@ export function assembleEpub(input: AssembleInput): AssembleResult {
     words,
     estMinutes,
     figureCount: figureIndex.size,
-    sourceCount: evidenceById.size,
+    // Cited sources, not merely declared ones (Group 2, ROUND2.md) — a
+    // healthy-looking count shouldn't be possible while nothing is
+    // actually referenced in the text.
+    sourceCount: numberOf.size,
   };
 }

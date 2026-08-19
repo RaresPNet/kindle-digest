@@ -27,25 +27,6 @@ export function renderFeed(input: FeedInput): string {
   );
 }
 
-/** A navigation entry — a link to another feed, not a downloadable book. */
-export function renderNavigationEntry(input: {
-  id: string;
-  title: string;
-  updated: Date;
-  href: string;
-  content: string;
-}): string {
-  return (
-    `<entry>\n` +
-    `<title>${escapeXml(input.title)}</title>\n` +
-    `<id>${escapeXml(input.id)}</id>\n` +
-    `<updated>${input.updated.toISOString()}</updated>\n` +
-    `<link rel="subsection" href="${escapeXml(input.href)}" type="${ACQUISITION_TYPE}"/>\n` +
-    `<content type="text">${escapeXml(input.content)}</content>\n` +
-    `</entry>`
-  );
-}
-
 /** An acquisition entry — one published digest, downloadable as an EPUB. */
 export function renderAcquisitionEntry(input: {
   id: string;

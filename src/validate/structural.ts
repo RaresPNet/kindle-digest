@@ -32,6 +32,23 @@ export function runStructuralChecks(
     });
   }
 
+  const anyCitation = sections.some((s) =>
+    s.blocks.some(
+      (b) =>
+        (b.type === "prose" || b.type === "interjection") &&
+        !b.xhtml.matchAll(NOTEREF_RE).next().done
+    )
+  );
+  if (!anyCitation) {
+    errors.push({
+      code: "E_NO_CITATIONS",
+      message:
+        "The document has no inline citations anywhere — no <a epub:type=\"noteref\"> appears " +
+        "in any block. Claim-level attribution is the point of this system; a build with zero " +
+        "citations is rejected, not just warned about.",
+    });
+  }
+
   const evidenceById = collectEvidence(sections);
   if (evidenceById.size > MAX_SOURCES) {
     errors.push({

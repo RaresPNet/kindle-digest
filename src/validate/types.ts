@@ -6,6 +6,7 @@
 // complete against DESIGN.md §9 even if a caller runs it before fetching.
 export type ErrorCode =
   | "E_EMPTY_DOCUMENT"
+  | "E_NO_CITATIONS"
   | "E_DANGLING_NOTEREF"
   | "E_DEAD_SOURCE"
   | "E_FIGURE_MISSING_FIELD"

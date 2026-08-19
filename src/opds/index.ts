@@ -1,4 +1,4 @@
-export { publishDocument } from "./publish";
+export { publishDocument, readDocumentIndex, deleteDocument, listDocuments } from "./publish";
 export { serveOpds } from "./serve";
 export { generateCatalogs } from "./catalog";
 export { deriveSlug } from "./slug";

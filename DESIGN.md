@@ -67,9 +67,14 @@ interpret them beyond uniqueness and reference resolution.
   subtitle?: string,
   summary: string,          // required, one-line, becomes dc:description and
                              // the OPDS catalog entry's blurb (§10)
-  topic_tags: string[],     // required, 1–6, lowercase, used for catalog facets
+  topic_tags: string[],     // required, 1–6, lowercase; topic_tags[0] feeds
+                             // the on-device dc:title (§8.4), no longer a
+                             // catalog facet (§10)
   target_minutes?: number,  // 3–60
   target_pages?: number,    // mutually exclusive with target_minutes
+  model?: string,           // the authoring model's own identifier, for the
+                             // colophon (§8.3) and dc:contributor (§8.4).
+                             // Falls back to "Claude" when absent.
 }
 ```
 
@@ -119,15 +124,33 @@ number.
 ```ts
 {
   id: string,
-  url: string,       // must already point at an appropriately sized rendition
+  url?: string,            // one of url/commons_title required
+  commons_title?: string,  // Wikimedia Commons file title, e.g. "File:Foo.jpg" —
+                            // alternative to url. When present, the Worker
+                            // resolves the thumbnail url, author and source
+                            // itself via find_images/resolveCommonsImage; the
+                            // model supplies only id and caption.
   caption: string,
-  author: string,
-  source: string,    // page the image came from, not the file URL
+  author?: string,   // required on the explicit-url path; resolved server-side
+                      // for commons_title
+  source?: string,    // page the image came from, not the file URL. Same
+                       // requiredness as author.
 }
 ```
 
-All fields required. No license field — author plus source in the caption is
-what satisfies attribution in practice.
+No license field — author plus source in the caption is what satisfies
+attribution in practice.
+
+**Server-side Commons resolution.** Claude's own tools can't verify a figure
+URL before submitting it — `web_fetch` refuses `commons.wikimedia.org` and
+image search doesn't expose the underlying `/thumb/…/800px-…` form. The
+`find_images(query, limit)` MCP tool queries the Wikimedia Commons API from
+the Worker instead, where outbound access isn't restricted, and returns
+candidates as `{ commons_title, thumb_url, author, source, width, height,
+description }`. The model picks a candidate and passes its `commons_title`
+on the `Figure`; the Worker resolves url/author/source at `finalize` time,
+before validation ever runs. The explicit-`url` path still exists, for
+non-Commons images.
 
 ### 3.5 Evidence
 
@@ -169,14 +192,22 @@ Single bucket, binding name `DIGESTS`.
 drafts/<doc_id>.json          in-flight document state
 index/documents.json          published metadata, source for catalog generation
 books/<slug>.epub             published EPUB
-catalog/root.xml              navigation feed
-catalog/all.xml               acquisition feed, every document
-catalog/recent.xml            acquisition feed, 20 most recent
-catalog/topic/<tag>.xml       acquisition feed per topic tag
+catalog/root.xml              single acquisition feed, every document, newest first
 ```
 
 `slug` is derived from the title: lowercased, non-alphanumerics collapsed to
-hyphens, suffixed with `-YYYYMMDD`. On collision, append `-2`, `-3`.
+hyphens, suffixed with `-YYYYMMDD`. On collision with a *different*
+document's slug, append `-2`, `-3`.
+
+**Idempotent by `doc_id`, not by call time.** The slug is looked up against
+the current `index/documents.json` by `doc_id` first: if that document has
+already been published, its existing slug is reused unconditionally — the
+title/date recompute path only runs for a `doc_id` that has never published
+before. Re-calling `finalize` on the same `doc_id` therefore overwrites
+`books/<slug>.epub` and replaces that document's entry in
+`index/documents.json` in place, rather than minting a new slug and
+appending a second entry. Collision bumping (`-2`, `-3`) only ever applies
+across *different* `doc_id`s that happen to derive the same base slug.
 
 Drafts older than 24 hours are dead weight. Do not build cleanup yet.
 
@@ -188,10 +219,7 @@ Drafts older than 24 hours are dead weight. Do not build cleanup yet.
 |---|---|---|---|
 | GET | `/health` | none | `200` JSON, confirms R2 binding resolves |
 | POST | `/mcp/<secret>` | path secret | MCP streamable HTTP |
-| GET | `/opds/<secret>/catalog.xml` | path secret | `application/atom+xml`, nav feed |
-| GET | `/opds/<secret>/all.xml` | path secret | `application/atom+xml` |
-| GET | `/opds/<secret>/recent.xml` | path secret | `application/atom+xml` |
-| GET | `/opds/<secret>/topic/<tag>.xml` | path secret | `application/atom+xml` |
+| GET | `/opds/<secret>/catalog.xml` | path secret | `application/atom+xml`, single acquisition feed |
 | GET | `/opds/<secret>/books/<slug>.epub` | path secret | `application/epub+zip` |
 
 ### Auth
@@ -211,16 +239,23 @@ of one. The trade-off is that the URL *is* the credential — treat it according
 
 ## 7. MCP tools
 
-Exactly three. Errors must be actionable in one read, since the calling Claude
-has to fix and retry without a conversation.
+Six. Errors must be actionable in one read, since the calling Claude has to
+fix and retry without a conversation.
 
 | Tool | Purpose |
 |---|---|
+| `find_images` | Search Wikimedia Commons for candidate figures |
 | `begin_document` | Create a draft, return `doc_id` |
 | `add_section` | Add or replace one section of the draft |
 | `finalize` | Validate, assemble, publish, regenerate catalog |
+| `list_documents` | List every published document (slug, title, publish date) |
+| `delete_document` | Permanently remove a published document |
 
-`finalize(doc_id)` returns:
+`find_images(query, limit)` returns `{ candidates: Candidate[] }`, each
+`{ commons_title, thumb_url, author, source, width, height, description }`.
+See §3.4.
+
+`finalize(doc_id, dry_run?)` returns:
 
 ```ts
 {
@@ -230,10 +265,31 @@ has to fix and retry without a conversation.
   est_minutes: number,
   target_minutes: number,
   figures: number,
-  sources: number,
+  sources: number,   // cited sources, not merely declared ones (§9)
   warnings: Warning[],
+  dry_run: boolean,
 }
 ```
+
+**`dry_run: true`** runs every validation, resolves and fetches every
+figure, and assembles the EPUB in memory — returning the full result shape
+above — but writes nothing to R2: no book, no index entry, no catalog
+change. This is the only way to test a draft without publishing it, and
+it's safe to call repeatedly. Because `finalize` is idempotent by `doc_id`
+(§5), a real publish (`dry_run` omitted or `false`) is equally safe to
+retry — re-calling it replaces the previous publish rather than
+duplicating it.
+
+`list_documents()` returns `{ documents: { slug, title, published_at }[] }`
+— the only way to discover a slug to pass to `delete_document`.
+
+`delete_document(slug)` removes `books/<slug>.epub`, drops the entry from
+`index/documents.json`, and regenerates the catalog. Returns the deleted
+entry. **Permanent and unconfirmed at the tool level** — deleting on the
+Kindle only removes the local copy, the catalog still lists it until this
+is called, and there is no undo. The calling model must state what it's
+about to delete and get the user's go-ahead in conversation first; the
+tool itself does not ask.
 
 ### Authoring discipline (enforced by convention, not code)
 
@@ -302,8 +358,19 @@ approximate), figure count, source count.
 
 ### 8.4 Metadata
 
-`dc:creator` = `Claude`. `dc:subject` per topic tag. `dc:description` =
-`metadata.summary` (§3.1). Unique identifier = `urn:uuid:` + generated UUID.
+**No `dc:creator`.** EPUB 3 doesn't require it, and every book sharing one
+author is what produced the ` - Claude` suffix on every title in KOReader's
+list — noise on a shelf where that's true of everything. The AI-generated
+marking stays in the colophon (§8.3), plus a `dc:contributor` entry (the
+`model` field from §3.1, falling back to `"Claude"`) for anything that reads
+metadata.
+
+**`dc:title` is `title — topic — YYYY-MM-DD`**, where topic is
+`topic_tags[0]` and the date is the generation date. This is what shows on
+the device, so it carries the disambiguation the author line used to.
+
+`dc:subject` per topic tag. `dc:description` = `metadata.summary` (§3.1).
+Unique identifier = `urn:uuid:` + generated UUID.
 
 ---
 
@@ -316,6 +383,7 @@ Runs inside `finalize`, before anything is written to `books/` or `catalog/`.
 | Code | Condition |
 |---|---|
 | `E_EMPTY_DOCUMENT` | No sections, or no prose blocks |
+| `E_NO_CITATIONS` | No `noteref` appears anywhere in any block — claim-level attribution is the point of this system, so a build with zero inline citations is rejected, not merely warned about |
 | `E_DANGLING_NOTEREF` | A noteref href with no matching evidence id |
 | `E_DEAD_SOURCE` | An evidence URL failing a HEAD request |
 | `E_FIGURE_FETCH` | A figure URL that could not be fetched, or wrong content type |
@@ -345,18 +413,22 @@ successful build imply more than that.
 
 ## 10. OPDS catalog
 
-- **Regenerated on every successful `finalize`** and stored as R2 objects. The
-  Worker only streams stored objects. **Never list the bucket per request** —
-  that is what keeps the request inside the CPU budget.
-- Root (`catalog.xml`) is a **navigation feed** offering three sub-catalogs:
-  *All*, *Recent*, and *By topic* (which itself lists one entry per tag).
-  Flat lists become unusable past a hundred items, and retrofitting facets means
-  rewriting the generator.
+- **Regenerated on every successful `finalize` (and every `delete_document`)**
+  and stored as R2 objects. The Worker only streams stored objects. **Never
+  list the bucket per request** — that is what keeps the request inside the
+  CPU budget.
+- Root (`catalog.xml`) **is the single acquisition feed** — every published
+  document, newest first, no facets. There is no separate All/Recent/topic
+  split: at this volume (single user) a flat feed is not yet unusable, and
+  topic tags remain useful metadata (they feed the on-device title, §8.4)
+  without needing to be a browsing facet. Retrofitting facets later means
+  rewriting the generator, not a migration.
 - Acquisition entries carry
   `rel="http://opds-spec.org/acquisition"` and `type="application/epub+zip"`.
 - Serve as `application/atom+xml`. Some KOReader builds reject `text/xml`.
 - Entries sorted newest-first.
-- No pruning, ever.
+- No pruning, ever — except `delete_document` (§7), which is an explicit,
+  user-confirmed removal, not pruning.
 
 ---
 

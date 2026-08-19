@@ -33,12 +33,22 @@ const figureSchema = {
   type: "object",
   properties: {
     id: { type: "string" },
-    url: { type: "string" },
+    url: {
+      type: "string",
+      description: "Direct image URL, already an appropriately sized rendition. Alternative " +
+        "to commons_title — one of the two is required. When used, author and source are also required.",
+    },
+    commons_title: {
+      type: "string",
+      description: "A Wikimedia Commons file title from find_images (e.g. \"File:Foo.jpg\"). " +
+        "The Worker resolves the thumbnail url, author and source itself — omit author/source " +
+        "when using this.",
+    },
     caption: { type: "string" },
     author: { type: "string" },
-    source: { type: "string" },
+    source: { type: "string", description: "The page the image came from, not the raw file URL." },
   },
-  required: ["id", "url", "caption", "author", "source"],
+  required: ["id", "caption"],
   additionalProperties: false,
 };
 
@@ -63,6 +73,46 @@ const warningSchema = {
 };
 
 export const TOOLS = [
+  {
+    name: "find_images",
+    title: "Search Wikimedia Commons for a figure",
+    description:
+      "Searches Wikimedia Commons for candidate photographs/illustrations matching a query. " +
+      "Runs from the Worker, which can reach commons.wikimedia.org and knows the real thumbnail " +
+      "URLs — resolve figures this way rather than guessing a /thumb/…/800px-… URL by hand. " +
+      "Pick a candidate and pass its commons_title on the Figure. DESIGN.md §3.4.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "number", minimum: 1, maximum: 20, description: "Default 8." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: "object",
+      properties: {
+        candidates: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              commons_title: { type: "string" },
+              thumb_url: { type: "string" },
+              author: { type: "string" },
+              source: { type: "string" },
+              width: { type: "number" },
+              height: { type: "number" },
+              description: { type: "string" },
+            },
+            required: ["commons_title", "thumb_url", "author", "source", "width", "height", "description"],
+          },
+        },
+      },
+      required: ["candidates"],
+    },
+  },
   {
     name: "begin_document",
     title: "Begin a research digest",
@@ -90,6 +140,12 @@ export const TOOLS = [
           type: "number",
           minimum: 1,
           description: "Mutually exclusive with target_minutes.",
+        },
+        model: {
+          type: "string",
+          description:
+            "The authoring model's own identifier, e.g. \"Claude Opus 5\". Recorded in the " +
+            "colophon. Falls back to \"Claude\" when omitted.",
         },
       },
       required: ["title", "summary", "topic_tags"],
@@ -136,10 +192,21 @@ export const TOOLS = [
     description:
       "Validates the draft's structure, fetches its figures, assembles an EPUB, and " +
       "publishes it to the Kindle catalog. Hard failures reject the build and describe " +
-      "exactly what to fix; a successful build may still carry warnings. DESIGN.md §7, §9.",
+      "exactly what to fix; a successful build may still carry warnings. Re-calling on the " +
+      "same doc_id replaces the previous publish rather than duplicating it, so a real " +
+      "publish is safe to repeat. Pass dry_run: true to run every check and see the result " +
+      "shape without publishing anything. DESIGN.md §7, §9.",
     inputSchema: {
       type: "object",
-      properties: { doc_id: { type: "string" } },
+      properties: {
+        doc_id: { type: "string" },
+        dry_run: {
+          type: "boolean",
+          description:
+            "When true, run every validation and assemble the EPUB in memory but write " +
+            "nothing — no book, no catalog change. Use this to check a draft before publishing.",
+        },
+      },
       required: ["doc_id"],
       additionalProperties: false,
     },
@@ -152,10 +219,73 @@ export const TOOLS = [
         est_minutes: { type: "number" },
         target_minutes: { type: "number" },
         figures: { type: "number" },
-        sources: { type: "number" },
+        sources: { type: "number", description: "Cited sources, not merely declared ones." },
         warnings: { type: "array", items: warningSchema },
+        dry_run: { type: "boolean" },
       },
-      required: ["slug", "url", "words", "est_minutes", "target_minutes", "figures", "sources", "warnings"],
+      required: [
+        "slug",
+        "url",
+        "words",
+        "est_minutes",
+        "target_minutes",
+        "figures",
+        "sources",
+        "warnings",
+        "dry_run",
+      ],
+    },
+  },
+  {
+    name: "list_documents",
+    title: "List published documents",
+    description:
+      "Returns slug, title, and publish date for every published document. Call this before " +
+      "delete_document — there's no other way to find a slug. DESIGN.md §5, §7.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    outputSchema: {
+      type: "object",
+      properties: {
+        documents: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              slug: { type: "string" },
+              title: { type: "string" },
+              published_at: { type: "string" },
+            },
+            required: ["slug", "title", "published_at"],
+          },
+        },
+      },
+      required: ["documents"],
+    },
+  },
+  {
+    name: "delete_document",
+    title: "Permanently delete a published document",
+    description:
+      "Removes a published document: deletes its EPUB, drops it from the catalog index, and " +
+      "regenerates the catalog. Deleting on the Kindle only removes the local copy — the " +
+      "catalog still lists it until this is called. Permanent and NOT confirmed by this tool " +
+      "— state what you're about to delete and get the user's go-ahead in conversation first.",
+    inputSchema: {
+      type: "object",
+      properties: { slug: { type: "string" } },
+      required: ["slug"],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: "object",
+      properties: {
+        deleted: {
+          type: "object",
+          properties: { slug: { type: "string" }, title: { type: "string" } },
+          required: ["slug", "title"],
+        },
+      },
+      required: ["deleted"],
     },
   },
 ] as const;

@@ -173,6 +173,17 @@ describe("assembleEpub", () => {
     );
   });
 
+  it("omits dc:creator, sets dc:contributor to the model, and formats dc:title with topic and date", () => {
+    const { epub } = assembleFixture();
+    const files = unzipSync(epub);
+    const opf = new TextDecoder().decode(files["OEBPS/content.opf"]);
+    expect(opf).not.toContain("dc:creator");
+    expect(opf).toContain("<dc:contributor>Claude</dc:contributor>");
+    expect(opf).toContain(
+      "<dc:title>A Short History of Ink — history — 2026-08-19</dc:title>"
+    );
+  });
+
   it("wraps interjections structurally with a byline, not colour", () => {
     const { epub } = assembleFixture();
     const files = unzipSync(epub);
