@@ -381,3 +381,86 @@ stated.
   Kindle's e-ink display and the 10ms CPU budget for `finalize`?
 
 **Suggested commit:** `feat: fetch and validate figure images`
+
+---
+
+## [2026-08-19] Step 6 — Validation
+
+**Built:** `validateDraft(draft)` and `assertValid(draft)` — the structural
+checks DESIGN.md §9 assigns to `finalize`, run before anything would be
+written to `books/`/`catalog/`. `validateDraft` returns every error and
+warning found (never stops at the first one); `assertValid` is the
+`finalize`-facing wrapper — it throws `BuildRejectedError` carrying every
+hard failure at once if any exist, otherwise returns the warnings for a
+successful result.
+
+**Files:**
+- `src/validate/types.ts` — `ErrorCode`, `WarningCode`, `Issue`,
+  `ValidationOutcome`.
+- `src/validate/structural.ts` — the six checks that need no network:
+  `E_EMPTY_DOCUMENT`, `E_DANGLING_NOTEREF`, `E_FIGURE_MISSING_FIELD`,
+  `E_TOO_MANY_FIGURES`, `E_TOO_MANY_SOURCES`, `E_UNKNOWN_FIGURE_REF`, plus
+  all three warnings (`W_UNCITED_EVIDENCE`, `W_LENGTH_DEVIATION`,
+  `W_UNCITED_SECTION`).
+- `src/validate/sources.ts` — `checkSourcesAlive`, the HEAD-request pass
+  behind `E_DEAD_SOURCE`. Runs every check in parallel via
+  `Promise.allSettled` and reports every dead source, not just the first.
+- `src/validate/errors.ts` — `BuildRejectedError`, carrying the full
+  `Issue[]` list in one thrown error.
+- `src/validate/index.ts` — `validateDraft`/`assertValid`, wiring
+  structural + source checks together; skips the HEAD-check pass entirely
+  once `E_TOO_MANY_SOURCES` has already fired, so a document with 40 fake
+  sources doesn't also spend 40 HEAD requests failing individually.
+- `src/validate/validate.test.ts` — 14 vitest cases: one per hard-failure
+  code (`E_EMPTY_DOCUMENT` covered twice — no sections, and sections with
+  no prose), one per warning, a fully clean document producing neither,
+  and `assertValid`'s throw/return behavior.
+
+**Decisions:**
+- **`E_FIGURE_FETCH` is not implemented here.** It requires actually
+  fetching the image, which `src/images/fetch.ts` (Step 5) already does
+  and already treats as a hard failure (`FigureFetchError`). Re-fetching
+  images just to validate them a second time would double the subrequest
+  cost for no benefit — `finalize` (Step 8) is expected to run both
+  modules and merge their issues into one response.
+- **`E_TOO_MANY_FIGURES` *is* re-implemented here**, unlike
+  `E_FIGURE_FETCH` — it's a synchronous count check (`indexFigures(...).size`
+  vs. the same 12-figure constant Step 5 uses), so duplicating it costs
+  nothing and keeps this module's output complete against DESIGN.md §9 on
+  its own, even if a caller runs `validateDraft` before ever calling
+  `fetchDocumentFigures`.
+- **Collect-all, not fail-fast**, throughout — both within a single check
+  (e.g. every dead source, not just the first) and across checks (a
+  document can hit `E_EMPTY_DOCUMENT` and `E_DANGLING_NOTEREF` in the same
+  call and get both back at once). This is what DESIGN.md §7's "actionable
+  in one read" actually requires — Claude fixing one error, calling
+  `finalize` again, and hitting the next one is exactly the retry loop
+  that requirement exists to avoid.
+- **`W_UNCITED_SECTION` fires only for sections that contain a `prose`
+  block** with zero citations anywhere in their prose/interjection blocks.
+  DESIGN.md says "a section containing factual prose with no citations at
+  all" — a section that's pure pullquote/figure with no prose doesn't
+  trigger it, since there's no prose claim to back up.
+- DESIGN.md §9 already states the "structure, not accuracy" caveat this
+  step's instructions asked to note honestly — no edit to DESIGN.md was
+  needed here, it predates this step.
+
+**Deviations:** None from DESIGN.md.
+
+**Next step needs to know:**
+- `finalize` (Step 8) should call `assertValid(draft)` and
+  `fetchDocumentFigures(draft.sections)` (Step 5) — order doesn't matter
+  for correctness, but running `assertValid` first avoids spending
+  subrequests fetching images for a document that's going to be rejected
+  on structural grounds anyway. On success, merge `assertValid`'s returned
+  warnings with anything from the images step, then call `assembleEpub`.
+- Catch `BuildRejectedError` (exported from `src/validate`) to turn its
+  `.errors` (an `Issue[]`, each with `.code`/`.message`) into the
+  `finalize` tool's error response — the message is already formatted as
+  one line per issue if you just want `.message`.
+- Like Step 5, the HEAD-request logic here (`sources.ts`) has only been
+  exercised against a stubbed `fetch`, never a real URL.
+
+**Open questions:** None.
+
+**Suggested commit:** `feat: structural validation for finalize`
