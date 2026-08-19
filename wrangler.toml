@@ -1,0 +1,11 @@
+name = "kindle-digest"
+main = "src/index.ts"
+compatibility_date = "2025-08-01"
+
+[[r2_buckets]]
+binding = "DIGESTS"
+bucket_name = "digests"
+
+# MCP_PATH_SECRET and OPDS_PATH_SECRET are not declared here — they are
+# injected via `wrangler secret put` (Step 0 / Step 9) and typed in
+# src/types.ts as part of Env.
