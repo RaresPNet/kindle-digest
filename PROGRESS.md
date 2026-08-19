@@ -154,3 +154,116 @@ Objects, per DESIGN.md §5.
 **Open questions:** None.
 
 **Suggested commit:** `feat: draft document store in R2`
+
+---
+
+## [2026-08-19] Step 4 — EPUB assembler
+
+**Built:** `assembleEpub()` turns a completed `Draft` (Step 3's output) into
+a valid EPUB 3 zip in memory: XHTML chapters, a Sources chapter, a
+colophon, `nav.xhtml`, `content.opf`, `container.xml`, and `style.css`,
+zipped with `fflate` — `mimetype` first and STORED, images STORED too.
+It does not fetch images itself; it takes already-fetched bytes keyed by a
+figure key, which is the seam Step 5 plugs into.
+
+**Files (all new, under `src/epub/`):**
+- `schema.ts` types were already in `src/store/schema.ts` (Step 3); this
+  step only reads them.
+- `citations.ts` — assigns each evidence id a document-wide sequential
+  number in first-citation order; merges every section's `evidence[]` into
+  one global lookup by id.
+- `footnotes.ts` — splits a `prose`/`interjection` block's xhtml into its
+  top-level elements (`p`/`ul`/`ol`/`blockquote`/`h3` — the only elements
+  DESIGN.md §3.3 permits, and none of them nest in authored fragments, so
+  regex splitting is safe without a real parser), replaces each `<sup>*</sup>`
+  placeholder with the assigned number, and injects a footnote `<aside>`
+  right after the paragraph that first cites it.
+- `figures.ts` — figures are section-scoped (not stated document-global,
+  unlike evidence), so figures are addressed by a composite
+  `figureKey(section_key, figure_id)`. Assigns each figure a document-wide
+  sequential number in the order its block first appears, and derives
+  `figNN.<ext>` filenames from content-type.
+- `render.ts` — renders one section into a full chapter XHTML document;
+  `wordcount.ts` — DESIGN.md §4's word count, over prose/interjection/
+  pullquote text only; `sources.ts`, `colophon.ts`, `nav.ts`, `opf.ts`,
+  `container.ts` (container.xml + STYLE_CSS + the mimetype constant),
+  `filenames.ts` (`ch01.xhtml`… naming), `length.ts` (230 wpm / 300 wpp /
+  15 min default constants), `xml.ts` (escaping).
+- `assemble.ts` — orchestrates all of the above and zips with `fflate`.
+- `index.ts` — barrel export (`assembleEpub`, `AssembleInput`,
+  `AssembleResult`, `FetchedImage`, `figureKey`).
+- `assemble.test.ts` — 10 vitest cases against a two-section fixture:
+  byte-level check that `mimetype` is the first zip entry and STORED,
+  citation numbering, footnote placement and per-chapter dedup, interjection
+  structure, figure embedding, Sources chapter ordering, colophon content,
+  a clear throw when image bytes are missing, and word-count exclusions.
+
+**Decisions:**
+- **Footnote id collision, resolved by per-chapter dedup.** DESIGN.md §8.1's
+  example places a footnote `<aside id="e7">` right after the referencing
+  paragraph — but if the same evidence is cited from two different
+  paragraphs in the *same chapter file*, XHTML forbids two elements sharing
+  that id. Only the first citation of a given evidence id within a chapter
+  gets a footnote `<aside>`; later citations in that same file still get
+  their `<sup>` number, they just link back to the earlier aside. Citations
+  of the same evidence in a *different* chapter file get their own footnote
+  — ids only need to be unique per file, not per book. Covered by the
+  "once per chapter" test.
+- **Word count excludes footnotes**, in addition to the captions/Sources/
+  colophon DESIGN.md §4 explicitly excludes. Footnotes are citation
+  apparatus synthesized at render time from evidence metadata, not authored
+  prose — counting them would inflate the read-time estimate with text the
+  reader didn't write. Flagged below since DESIGN.md doesn't say either way.
+- **`dc:description`** (DESIGN.md §8.4 wants "a one-line summary") is filled
+  from `metadata.subtitle` when present, omitted otherwise. §3.1's
+  `DocumentMetadata` has no dedicated summary field, so subtitle is the
+  closest fit. Flagged below.
+- **"Model" in the colophon** (§8.3) is a plain string parameter to
+  `assembleEpub()`, not derived from anything in the `Draft`. Neither
+  `begin_document` nor `finalize` in §3/§7 carries a model-identity field,
+  so Step 8 will need to decide what string to pass — literal `"Claude"`
+  is the obvious default and matches `dc:creator`.
+- `assembleEpub()` is synchronous and does no I/O. It assumes the draft
+  already passed Step 6's structural validation and throws a plain `Error`
+  (not a typed validation error) if it hits something that shouldn't be
+  possible post-validation (unknown figure ref, missing image bytes) —
+  these are defensive checks, not the validation layer itself.
+- No NCX, nav-only TOC (EPUB3 doesn't require one; DESIGN.md doesn't ask
+  for one either).
+- Nav (`nav.xhtml`) is in the manifest with `properties="nav"` but not in
+  the spine — standard EPUB3 practice, not called out in DESIGN.md.
+
+**Deviations:** None from DESIGN.md's explicit requirements. The two
+underspecified points above (`dc:description` source, "model" identity)
+are filled with a reasonable default, not a deviation from something
+DESIGN.md stated.
+
+**Next step needs to know:**
+- Step 5 (image fetching) must key its fetched-image map with
+  `figureKey(section_key, figure_id)` (exported from `src/epub`) and pass
+  `{ bytes, contentType }` — `assembleEpub()` throws immediately, naming
+  the figure, if any figure block's key is missing from that map.
+- Only `image/jpeg`, `image/png`, `image/gif`, `image/webp` are recognised
+  content-types (`figures.ts`); anything else throws
+  `Unsupported image content-type`. Step 5 should treat a fetch returning
+  any other content-type as `E_FIGURE_FETCH` before it ever reaches
+  `assembleEpub()`.
+- This step could not verify the actual "Done when" criteria from
+  IMPLEMENTATION_PLAN.md — opening the fixture in Calibre and confirming
+  footnote popups on a real Kindle in KOReader — since neither tool is
+  available in this environment. Everything verified here is structural
+  (byte-level zip layout, unzip-and-inspect XHTML/OPF content via vitest).
+  Rareș should run the fixture through Calibre/KOReader before trusting
+  this end-to-end; if either surfaces a rendering problem, it's likely in
+  `render.ts`/`opf.ts`/`nav.ts`, not in the store or citation logic.
+
+**Open questions:**
+- Is excluding footnote text from the word count the right call, or should
+  DESIGN.md's exclusion list (captions/Sources/colophon) be read as
+  exhaustive, meaning footnotes should count?
+- Is `subtitle` the right source for `dc:description`, or should DESIGN.md
+  gain an explicit one-line-summary field on `begin_document`?
+- What should "model" in the colophon actually say — hardcoded `"Claude"`,
+  or something Step 8 derives from the MCP client/session?
+
+**Suggested commit:** `feat: EPUB 3 assembler with footnotes, sources, colophon`
