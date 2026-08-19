@@ -22,9 +22,7 @@ export function renderOpf(input: OpfInput): string {
   const subjects = metadata.topic_tags
     .map((tag) => `<dc:subject>${escapeXml(tag)}</dc:subject>`)
     .join("\n");
-  const description = metadata.subtitle
-    ? `<dc:description>${escapeXml(metadata.subtitle)}</dc:description>`
-    : "";
+  const description = `<dc:description>${escapeXml(metadata.summary)}</dc:description>`;
 
   const chapterManifest: string[] = [];
   const chapterSpine: string[] = [];

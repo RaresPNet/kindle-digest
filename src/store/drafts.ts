@@ -15,6 +15,9 @@ function validateMetadata(metadata: DocumentMetadata): void {
   if (!metadata.title || !metadata.title.trim()) {
     throw new ValidationError("title is required and must be non-empty");
   }
+  if (!metadata.summary || !metadata.summary.trim()) {
+    throw new ValidationError("summary is required and must be non-empty");
+  }
   if (
     !Array.isArray(metadata.topic_tags) ||
     metadata.topic_tags.length < 1 ||

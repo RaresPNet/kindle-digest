@@ -65,6 +65,8 @@ interpret them beyond uniqueness and reference resolution.
 {
   title: string,            // required
   subtitle?: string,
+  summary: string,          // required, one-line, becomes dc:description and
+                             // the OPDS catalog entry's blurb (§10)
   topic_tags: string[],     // required, 1–6, lowercase, used for catalog facets
   target_minutes?: number,  // 3–60
   target_pages?: number,    // mutually exclusive with target_minutes
@@ -300,8 +302,8 @@ approximate), figure count, source count.
 
 ### 8.4 Metadata
 
-`dc:creator` = `Claude`. `dc:subject` per topic tag. `dc:description` = a
-one-line summary. Unique identifier = `urn:uuid:` + generated UUID.
+`dc:creator` = `Claude`. `dc:subject` per topic tag. `dc:description` =
+`metadata.summary` (§3.1). Unique identifier = `urn:uuid:` + generated UUID.
 
 ---
 

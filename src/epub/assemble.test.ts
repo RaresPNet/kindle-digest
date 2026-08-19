@@ -23,6 +23,8 @@ function fixtureDraft(): Draft {
     metadata: {
       title: "A Short History of Ink",
       subtitle: "How writing survived a thousand bad ideas",
+      summary:
+        "A short essay on how iron gall ink's instability shaped what survives from the historical record.",
       topic_tags: ["history", "writing"],
       target_minutes: 12,
     },
@@ -160,6 +162,15 @@ describe("assembleEpub", () => {
     // interjection) but should only get one footnote aside.
     const e1FootnoteCount = ch01.split('id="e1"').length - 1;
     expect(e1FootnoteCount).toBe(1);
+  });
+
+  it("sets dc:description from metadata.summary", () => {
+    const { epub } = assembleFixture();
+    const files = unzipSync(epub);
+    const opf = new TextDecoder().decode(files["OEBPS/content.opf"]);
+    expect(opf).toContain(
+      "<dc:description>A short essay on how iron gall ink&apos;s instability shaped what survives from the historical record.</dc:description>"
+    );
   });
 
   it("wraps interjections structurally with a byline, not colour", () => {

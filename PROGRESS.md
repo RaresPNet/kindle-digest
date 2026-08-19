@@ -267,3 +267,117 @@ DESIGN.md stated.
   or something Step 8 derives from the MCP client/session?
 
 **Suggested commit:** `feat: EPUB 3 assembler with footnotes, sources, colophon`
+
+---
+
+## [2026-08-19] Amendment — `summary` field on `begin_document`
+
+Requested by Rareș in response to Step 4's open question about
+`dc:description`: he wants a proper one-line description, not one silently
+derived from `subtitle`.
+
+**Built:** `DocumentMetadata` (DESIGN.md §3.1) now has a required
+`summary: string` field. It replaces `subtitle` as the source of
+`dc:description` (§8.4). `summary` shows up wherever the reader app
+surfaces a book's blurb — Calibre's "Comments" field, KOReader's book-info
+screen — and will later feed the OPDS catalog entry's `<summary>` in
+Step 7.
+
+**Files:** `DESIGN.md` §3.1, §8.4; `src/store/schema.ts` (`summary` on
+`DocumentMetadata`); `src/store/drafts.ts` (validates non-empty, same as
+`title`); `src/epub/opf.ts` (`dc:description` unconditionally from
+`metadata.summary`); test fixtures in `src/store/drafts.test.ts` and
+`src/epub/assemble.test.ts` updated to supply it.
+
+**Decisions:** `summary` is required, not optional like `subtitle` — this
+was an explicit ask ("a proper summary"), not a nice-to-have.
+
+**Deviations:** This changes DESIGN.md itself (with Rareș's sign-off in
+conversation, not silently). `subtitle` still exists and is still
+independently useful (e.g. as a secondary title line), it's just no longer
+what backs `dc:description`.
+
+**Next step needs to know:** Step 8 (`begin_document`'s JSON schema) must
+mark `summary` required, matching `title` and `topic_tags`.
+
+**Open questions:** None.
+
+**Suggested commit:** `feat: add required summary field for dc:description`
+
+---
+
+## [2026-08-19] Step 5 — Image fetching
+
+**Built:** `fetchDocumentFigures(sections)` — fetches every figure a
+document's blocks reference, validates content type, enforces a per-image
+byte cap (checked against a declared `Content-Length` up front, and again
+by counting bytes while streaming, so a URL that lies about its size still
+gets cut off), and enforces the 12-figure document cap before firing any
+requests. Returns a `Map` keyed by `figureKey(section_key, figure_id)` —
+exactly the shape `assembleEpub()` (Step 4) already expects for its
+`images` input, so the two steps plug together with no adapter needed.
+
+**Files:**
+- `src/images/errors.ts` — `FigureFetchError` (carries section/figure/url
+  for an actionable message) and `TooManyFiguresError`.
+- `src/images/fetch.ts` — `fetchOneImage` (one URL → validated bytes) and
+  `fetchDocumentFigures` (whole-document orchestration), plus the
+  `MAX_FIGURES_PER_DOCUMENT` (12, per DESIGN.md §11's subrequest budget)
+  and `MAX_IMAGE_BYTES` (5 MB) constants.
+- `src/images/index.ts` — barrel export.
+- `src/images/fetch.test.ts` — 7 vitest cases against a stubbed global
+  `fetch`: success, non-OK status, wrong content type, oversized declared
+  `Content-Length`, oversized actual stream with no `Content-Length` at
+  all, the 12-figure cap short-circuiting before any fetch happens, and
+  multiple figures across sections keyed independently (including the
+  same figure id reused in two different sections, per Step 4's
+  `figureKey` design).
+
+**Decisions:**
+- **5 MB per-image cap.** DESIGN.md and IMPLEMENTATION_PLAN.md both say
+  "cap per-image size" without a number. Figure URLs are expected to
+  already be an appropriately sized rendition (Wikimedia's 800px thumb
+  form etc.), so a well-formed request should land far under this — 5 MB
+  is a backstop against a misbehaving URL, not a target. Flagged below;
+  easy to tune, it's one exported constant.
+- **No resizing, per DESIGN.md/IMPLEMENTATION_PLAN.md Step 5 explicitly** —
+  there's no image library available and the 10ms CPU budget doesn't allow
+  for one. This module purely fetches and validates.
+- **Does not check figure fields (`caption`/`author`/`source` non-empty) or
+  do the HEAD-based source-URL check.** Those are Step 6's
+  `E_FIGURE_MISSING_FIELD`/dead-source validation, not fetching — kept out
+  of this module deliberately, same boundary as Step 4's citation
+  validation.
+- **All figures fetched in parallel** (`Promise.all`), not sequentially.
+  With a 12-figure cap this stays well inside the 50-subrequest limit, and
+  DESIGN.md's hard-failure model means one bad figure fails the whole
+  build regardless of fetch order, so there's no benefit to serializing.
+- **The 12-figure cap is enforced here, before any network call**, even
+  though DESIGN.md formally assigns `E_TOO_MANY_FIGURES` to Step 6's
+  validation layer. Checking it first avoids burning subrequests on a
+  build that's going to be rejected anyway. `TooManyFiguresError` is a
+  distinct exported type so Step 6/8 can catch it and map it to the
+  `E_TOO_MANY_FIGURES` code without re-deriving the check.
+
+**Deviations:** None from DESIGN.md's explicit requirements. The 5 MB cap
+is a value DESIGN.md left unspecified, not a deviation from something it
+stated.
+
+**Next step needs to know:**
+- Step 6/8's `finalize` flow should call `fetchDocumentFigures(draft.sections)`
+  and pass the resulting `Map` straight through to `assembleEpub()`'s
+  `images` input — no reshaping needed.
+- Catch `FigureFetchError` and `TooManyFiguresError` specifically (both
+  exported from `src/images`) to produce the `E_FIGURE_FETCH` /
+  `E_TOO_MANY_FIGURES` messages DESIGN.md §9 wants; anything else escaping
+  this module is a bug, not a validation failure.
+- This module makes real outbound `fetch()` calls and was only verified
+  against a stubbed `fetch` in tests — it hasn't been run against a real
+  image URL from this environment. Worth a smoke test against an actual
+  Wikimedia thumb URL once Step 8 wires `finalize` end to end.
+
+**Open questions:**
+- Is 5 MB the right per-image cap, or should it be tighter given the
+  Kindle's e-ink display and the 10ms CPU budget for `finalize`?
+
+**Suggested commit:** `feat: fetch and validate figure images`

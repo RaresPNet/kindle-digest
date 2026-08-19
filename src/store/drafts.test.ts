@@ -2,13 +2,22 @@ import { describe, it, expect } from "vitest";
 import type { Env } from "../types";
 import { createDraft, addSection, getDraft, ValidationError, DraftNotFoundError } from "./drafts";
 import { createTestR2Bucket } from "./testR2";
-import type { SectionInput } from "./schema";
+import type { DocumentMetadata, SectionInput } from "./schema";
 
 function testEnv(): Env {
   return {
     DIGESTS: createTestR2Bucket(),
     MCP_PATH_SECRET: "test",
     OPDS_PATH_SECRET: "test",
+  };
+}
+
+function metadata(overrides: Partial<DocumentMetadata> = {}): DocumentMetadata {
+  return {
+    title: "T",
+    summary: "A one-line summary.",
+    topic_tags: ["x"],
+    ...overrides,
   };
 }
 
@@ -27,11 +36,10 @@ function section(overrides: Partial<SectionInput> = {}): SectionInput {
 describe("createDraft", () => {
   it("creates a draft and returns an opaque doc_id", async () => {
     const env = testEnv();
-    const { doc_id } = await createDraft(env, {
-      title: "A Short History of Ink",
-      topic_tags: ["history"],
-      target_minutes: 15,
-    });
+    const { doc_id } = await createDraft(
+      env,
+      metadata({ title: "A Short History of Ink", topic_tags: ["history"], target_minutes: 15 })
+    );
     expect(doc_id).toBeTruthy();
 
     const draft = await getDraft(env, doc_id);
@@ -42,27 +50,25 @@ describe("createDraft", () => {
 
   it("rejects missing title", async () => {
     const env = testEnv();
-    await expect(
-      createDraft(env, { title: "", topic_tags: ["x"] })
-    ).rejects.toThrow(ValidationError);
+    await expect(createDraft(env, metadata({ title: "" }))).rejects.toThrow(ValidationError);
+  });
+
+  it("rejects missing summary", async () => {
+    const env = testEnv();
+    await expect(createDraft(env, metadata({ summary: "" }))).rejects.toThrow(ValidationError);
   });
 
   it("rejects target_minutes and target_pages together", async () => {
     const env = testEnv();
     await expect(
-      createDraft(env, {
-        title: "T",
-        topic_tags: ["x"],
-        target_minutes: 10,
-        target_pages: 5,
-      })
+      createDraft(env, metadata({ target_minutes: 10, target_pages: 5 }))
     ).rejects.toThrow(ValidationError);
   });
 
   it("rejects more than 6 topic_tags", async () => {
     const env = testEnv();
     await expect(
-      createDraft(env, { title: "T", topic_tags: ["a", "b", "c", "d", "e", "f", "g"] })
+      createDraft(env, metadata({ topic_tags: ["a", "b", "c", "d", "e", "f", "g"] }))
     ).rejects.toThrow(ValidationError);
   });
 });
@@ -70,7 +76,7 @@ describe("createDraft", () => {
 describe("addSection", () => {
   it("appends sections in submission order", async () => {
     const env = testEnv();
-    const { doc_id } = await createDraft(env, { title: "T", topic_tags: ["x"] });
+    const { doc_id } = await createDraft(env, metadata());
 
     await addSection(env, section({ doc_id, section_key: "intro", heading: "Intro" }));
     await addSection(env, section({ doc_id, section_key: "body", heading: "Body" }));
@@ -81,7 +87,7 @@ describe("addSection", () => {
 
   it("is idempotent on section_key: a retry replaces, not duplicates", async () => {
     const env = testEnv();
-    const { doc_id } = await createDraft(env, { title: "T", topic_tags: ["x"] });
+    const { doc_id } = await createDraft(env, metadata());
 
     await addSection(env, section({ doc_id, section_key: "intro", heading: "Intro v1" }));
     await addSection(env, section({ doc_id, section_key: "intro", heading: "Intro v2" }));
@@ -93,7 +99,7 @@ describe("addSection", () => {
 
   it("keeps original position when a section is replaced", async () => {
     const env = testEnv();
-    const { doc_id } = await createDraft(env, { title: "T", topic_tags: ["x"] });
+    const { doc_id } = await createDraft(env, metadata());
 
     await addSection(env, section({ doc_id, section_key: "a", heading: "A" }));
     await addSection(env, section({ doc_id, section_key: "b", heading: "B" }));
@@ -113,7 +119,7 @@ describe("addSection", () => {
 
   it("rejects a missing section_key", async () => {
     const env = testEnv();
-    const { doc_id } = await createDraft(env, { title: "T", topic_tags: ["x"] });
+    const { doc_id } = await createDraft(env, metadata());
     await expect(
       addSection(env, section({ doc_id, section_key: "" }))
     ).rejects.toThrow(ValidationError);
@@ -123,11 +129,7 @@ describe("addSection", () => {
 describe("getDraft", () => {
   it("reads the accumulated document back intact, including figures and evidence", async () => {
     const env = testEnv();
-    const { doc_id } = await createDraft(env, {
-      title: "T",
-      topic_tags: ["x"],
-      target_minutes: 10,
-    });
+    const { doc_id } = await createDraft(env, metadata({ target_minutes: 10 }));
 
     await addSection(
       env,

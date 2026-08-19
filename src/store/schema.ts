@@ -29,6 +29,8 @@ export interface Evidence {
 export interface DocumentMetadata {
   title: string;
   subtitle?: string;
+  /** One-line description. Becomes `dc:description` and the OPDS blurb. */
+  summary: string;
   topic_tags: string[];
   target_minutes?: number;
   target_pages?: number;
